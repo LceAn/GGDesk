@@ -10,6 +10,8 @@ export function AutoClassify():Promise<number>;
 
 export function BackupDatabase():Promise<main.BackupReport>;
 
+export function CancelScan():Promise<void>;
+
 export function CreateCategory(arg1:string):Promise<string>;
 
 export function DeleteCategory(arg1:string):Promise<void>;

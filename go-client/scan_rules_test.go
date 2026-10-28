@@ -68,7 +68,7 @@ func TestScanCustomAppliesProvidedSets(t *testing.T) {
 		app.scanCustom(root, blocklist, ignored, map[string]bool{}, nil, rules, func(result ScanResult) bool {
 			names = append(names, result.Name)
 			return true
-		})
+		}, func(phase, current string) {})
 		return names
 	}
 

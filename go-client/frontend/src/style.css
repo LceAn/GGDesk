@@ -254,6 +254,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 
 /* Scan results */
 .scan-toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.scan-progress { position: relative; display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 9px 12px 11px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.scan-progress-text { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.scan-progress::after { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; background: var(--line-strong); content: ""; }
+.scan-progress::before { position: absolute; bottom: 0; left: -35%; z-index: 1; width: 35%; height: 2px; background: var(--accent); content: ""; animation: scan-sweep 1.15s ease-in-out infinite; }
+.scan-progress.is-done::before { left: 0; width: 100%; background: var(--success); animation: none; }
+@keyframes scan-sweep { from { left: -35%; } to { left: 100%; } }
 .scan-toolbar .field-grow { min-width: 240px; flex: 1 1 300px; }
 .scan-option { flex: 0 0 auto; padding: 0 4px; }
 .scan-results-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0 12px; }

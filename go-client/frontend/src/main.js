@@ -37,12 +37,13 @@ import {
   X,
   createIcons,
 } from "lucide";
-import { ClipboardSetText, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
+import { ClipboardSetText, EventsOn, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
 import {
   AddScanResults,
   AnalyzeDuplicates,
   AutoClassify,
   BackupDatabase,
+  CancelScan,
   CreateCategory,
   DeleteCategory,
   DeleteShortcut,
@@ -137,6 +138,8 @@ const state = {
   error: "",
   activeIndex: -1,
   loading: false,
+  scanProgress: null,
+  scanStopping: false,
   iconCache: {},
   shortcutRequest: 0,
   iconSize: 48,
@@ -201,6 +204,8 @@ function renderShell() {
     app.addEventListener("scroll", closeShortcutMenu, true);
     window.addEventListener("blur", closeShortcutMenu);
     window.addEventListener("resize", handleWindowResize);
+    // 扫描进度由后端事件推送，只订阅一次，避免重复绑定导致重复刷新。
+    if (typeof EventsOn === "function") EventsOn("scan:progress", handleScanProgress);
     renderShell.bound = true;
   }
   render();
@@ -483,6 +488,10 @@ function scanView() {
         <label class="checkline scan-option"><input id="scanUWP" type="checkbox" ${state.includeUWP ? "checked" : ""}> <span>应用商店</span></label>
         <button class="primary" id="scanButton" ${state.busy ? "disabled" : ""}><i data-lucide="scan-search"></i><span>${state.busy ? "扫描中" : "开始扫描"}</span></button>
       </div>
+      ${state.busy ? `<div class="scan-progress" id="scanProgress">
+        <span class="scan-progress-text" id="scanProgressText">${esc(scanProgressLabel(state.scanProgress))}</span>
+        <button class="ghost compact" id="stopScan" ${state.scanStopping ? "disabled" : ""}>${state.scanStopping ? "停止中" : "停止"}</button>
+      </div>` : ""}
       <div class="scan-results-heading">
         <div><h2>发现结果</h2><span aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span></div>
         <div class="scan-result-actions">
@@ -501,6 +510,15 @@ function scanView() {
 
 function scanTable() {
   if (!state.scanResults.length) {
+    if (state.busy) {
+      return `<div class="scan-list scan-list-empty">
+        <div class="empty empty-scan">
+          <div class="empty-symbol"><i data-lucide="scan-search"></i></div>
+          <strong>正在扫描…</strong>
+          <span>大目录需要一点时间，扫描完成后结果会一次性列出，随时可以点「停止」。</span>
+        </div>
+      </div>`;
+    }
     return `<div class="scan-list scan-list-empty">
       <div class="empty empty-scan">
         <div class="empty-symbol"><i data-lucide="scan-search"></i></div>
@@ -795,6 +813,7 @@ async function handleClick(event) {
       await loadShortcuts();
       focusSearchEnd();
     } else if (id === "scanButton") await runScan();
+    else if (id === "stopScan") await stopScan();
     else if (id === "addScanButton") await addScanResults();
     else if (id === "generateButton") await generateShortcuts();
     else if (id === "createCategory") await createCategory();
@@ -1194,6 +1213,8 @@ function drawActionIcons() {
 
 async function runScan() {
   state.busy = true;
+  state.scanStopping = false;
+  state.scanProgress = { phase: "", found: 0, current: "", done: false };
   state.includeStartMenu = document.querySelector("#scanStartMenu")?.checked ?? state.includeStartMenu;
   state.includeUWP = document.querySelector("#scanUWP")?.checked ?? state.includeUWP;
   const scanPath = document.querySelector("#scanPath")?.value || "";
@@ -1209,10 +1230,59 @@ async function runScan() {
       includeUWP: state.includeUWP,
       limit: 300,
     });
-    showToast(`发现 ${state.scanResults.length} 项`);
+    showToast(state.scanStopping
+      ? `已停止，保留 ${state.scanResults.length} 项`
+      : `发现 ${state.scanResults.length} 项`);
   } finally {
     state.busy = false;
+    state.scanStopping = false;
+    state.scanProgress = null;
     render();
+  }
+}
+
+function handleScanProgress(progress) {
+  if (!state.busy) return;
+  state.scanProgress = progress || null;
+  paintScanProgress();
+}
+
+// 进度事件每秒可能来好几次，直接改文本节点，避免整页重绘打断输入和滚动。
+function paintScanProgress() {
+  const label = document.querySelector("#scanProgressText");
+  if (label) label.textContent = scanProgressLabel(state.scanProgress);
+  const button = document.querySelector("#stopScan");
+  if (button) {
+    button.disabled = state.scanStopping;
+    button.textContent = state.scanStopping ? "停止中" : "停止";
+  }
+  document.querySelector("#scanProgress")?.classList.toggle("is-done", Boolean(state.scanProgress?.done));
+}
+
+function scanProgressLabel(progress) {
+  const found = progress?.found ?? 0;
+  if (progress?.done) {
+    return progress.cancelled ? `已停止，共发现 ${found} 项` : `扫描完成，共发现 ${found} 项`;
+  }
+  const phase = {
+    start_menu: "开始菜单",
+    uwp: "应用商店",
+    custom: "自定义目录",
+  }[progress?.phase] || "目录";
+  const current = String(progress?.current || "").trim();
+  return `正在扫描${phase} · 已发现 ${found} 项${current ? ` · ${current}` : ""}`;
+}
+
+async function stopScan() {
+  if (!state.busy || state.scanStopping) return;
+  state.scanStopping = true;
+  paintScanProgress();
+  try {
+    await CancelScan();
+  } catch (error) {
+    state.scanStopping = false;
+    paintScanProgress();
+    showToast(readableError(error), "error");
   }
 }
 

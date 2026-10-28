@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	_ "modernc.org/sqlite"
 )
 
@@ -27,6 +29,22 @@ type App struct {
 	db     *sql.DB
 	dbPath string
 	mu     sync.Mutex
+
+	// scanCancelled 由前端「停止扫描」置位，扫描循环在每个目录/文件处检查。
+	scanCancelled atomic.Bool
+}
+
+// scanEventName 是扫描进度事件的名称，前端 EventsOn 订阅同名事件。
+const scanEventName = "scan:progress"
+
+// ScanProgress 描述一次扫描的实时进度。Total 未知（目录深度不可预判），
+// 因此只上报已发现数量与当前处理路径。
+type ScanProgress struct {
+	Phase     string `json:"phase"`
+	Found     int    `json:"found"`
+	Current   string `json:"current"`
+	Done      bool   `json:"done"`
+	Cancelled bool   `json:"cancelled"`
 }
 
 type Overview struct {
@@ -572,7 +590,7 @@ func (a *App) getShortcut(id int64) (Shortcut, error) {
 	return s, err
 }
 
-func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
+func (a *App) ScanPrograms(options ScanOptions) (results []ScanResult, err error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
@@ -600,11 +618,39 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 	badPathKws := lists["bad_path_keywords"]
 	dedupe := stringsEqualFold(rules["enable_deduplication"], "true")
 
-	results := []ScanResult{}
+	results = []ScanResult{}
 	// 扫描期去重：同名项按源优先级保留高优先级（custom>uwp>start_menu）。
 	seen := map[string]int{}
 
+	a.scanCancelled.Store(false)
+	lastEmit := time.Time{}
+	emit := func(phase, current string, done bool) {
+		if a.ctx == nil {
+			return
+		}
+		wailsruntime.EventsEmit(a.ctx, scanEventName, ScanProgress{
+			Phase:     phase,
+			Found:     len(results),
+			Current:   current,
+			Done:      done,
+			Cancelled: a.scanCancelled.Load(),
+		})
+	}
+	// report 节流上报：目录遍历可能每秒触发上千次，限制到 ~8 次/秒。
+	report := func(phase, current string) {
+		if time.Since(lastEmit) < 120*time.Millisecond {
+			return
+		}
+		lastEmit = time.Now()
+		emit(phase, current, false)
+	}
+	// 无论正常结束、达到上限还是被取消，都要发一次终态，否则前端会一直转圈。
+	defer func() { emit("done", "", true) }()
+
 	add := func(result ScanResult) bool {
+		if a.scanCancelled.Load() {
+			return false
+		}
 		if len(results) >= limit {
 			return false
 		}
@@ -644,7 +690,8 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 
 	// --- 开始菜单源：解析 .lnk 真实目标 ---
 	if options.IncludeStartMenu {
-		if stopped := a.scanStartMenu(blocklist, rules, add); stopped {
+		emit("start_menu", "", false)
+		if stopped := a.scanStartMenu(blocklist, rules, add, report); stopped {
 			sortAndFinalize(results)
 			return results, nil
 		}
@@ -652,7 +699,8 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 
 	// --- UWP 源：枚举 shell:AppsFolder ---
 	if options.IncludeUWP {
-		if stopped := a.scanUWP(blocklist, add); stopped {
+		emit("uwp", "", false)
+		if stopped := a.scanUWP(blocklist, add, report); stopped {
 			sortAndFinalize(results)
 			return results, nil
 		}
@@ -661,11 +709,18 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 	// --- 自定义目录源：smart_root 评分 / 平铺 ---
 	custom := strings.TrimSpace(options.CustomPath)
 	if custom != "" {
-		a.scanCustom(custom, blocklist, ignoredDirs, progRuntimes, badPathKws, rules, add)
+		emit("custom", custom, false)
+		a.scanCustom(custom, blocklist, ignoredDirs, progRuntimes, badPathKws, rules, add, report)
 	}
 
 	sortAndFinalize(results)
 	return results, nil
+}
+
+// CancelScan 请求中止正在进行的扫描。扫描循环会在下一个目录或文件处退出，
+// 已发现的结果仍会返回给前端。
+func (a *App) CancelScan() {
+	a.scanCancelled.Store(true)
 }
 
 func sortAndFinalize(results []ScanResult) {
@@ -679,14 +734,18 @@ func sortAndFinalize(results []ScanResult) {
 
 // scanStartMenu 枚举开始菜单的 .lnk 并解析真实目标。
 // 返回 true 表示因达到 limit 提前终止。
-func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, add func(ScanResult) bool) bool {
+func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, add func(ScanResult) bool, report func(phase, current string)) bool {
 	var lnkFiles []string
 	for _, root := range expandStartMenuRoots() {
 		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
+			if a.scanCancelled.Load() {
+				return filepath.SkipAll
+			}
 			if d.IsDir() {
+				report("start_menu", path)
 				return nil
 			}
 			if strings.EqualFold(filepath.Ext(path), ".lnk") {
@@ -698,6 +757,10 @@ func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, 
 	// 批量解析提升性能（单次 COM 初始化）。
 	targets := resolveShortcutsBatch(lnkFiles)
 	for i, lnk := range lnkFiles {
+		if a.scanCancelled.Load() {
+			return true
+		}
+		report("start_menu", lnk)
 		target := targets[i]
 		if target == "" || !strings.EqualFold(filepath.Ext(target), ".exe") {
 			continue
@@ -721,12 +784,16 @@ func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, 
 }
 
 // scanUWP 枚举 Microsoft Store 应用。
-func (a *App) scanUWP(blocklist map[string]bool, add func(ScanResult) bool) bool {
+func (a *App) scanUWP(blocklist map[string]bool, add func(ScanResult) bool, report func(phase, current string)) bool {
 	apps, err := enumerateUWPApps()
 	if err != nil {
 		return false
 	}
 	for _, app := range apps {
+		if a.scanCancelled.Load() {
+			return true
+		}
+		report("uwp", app.Name)
 		// UWP 的 "exe 名" 约定为 AppID+".exe" 以复用黑名单逻辑。
 		if blocklist[strings.ToLower(app.AppID)+".exe"] {
 			continue
@@ -744,7 +811,7 @@ func (a *App) scanUWP(blocklist map[string]bool, add func(ScanResult) bool) bool
 }
 
 // scanCustom 扫描自定义目录。smart_root 开启时每目录评分选最优 exe。
-func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes map[string]bool, badPathKws []string, rules map[string]string, add func(ScanResult) bool) {
+func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes map[string]bool, badPathKws []string, rules map[string]string, add func(ScanResult) bool, report func(phase, current string)) {
 	exts := parseTargetExtensions(rules["target_extensions"])
 	if len(exts) == 0 {
 		exts = []string{".exe"}
@@ -764,6 +831,9 @@ func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes
 		if err != nil {
 			return nil
 		}
+		if a.scanCancelled.Load() {
+			return filepath.SkipAll
+		}
 		name := d.Name()
 		nameLower := strings.ToLower(name)
 
@@ -771,6 +841,7 @@ func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes
 			if path == customPath {
 				return nil
 			}
+			report("custom", path)
 			// 黑洞目录精确匹配 + 隐藏目录 + 动态垃圾路径。
 			if ignoredDirs[nameLower] || strings.HasPrefix(name, ".") {
 				return filepath.SkipDir
