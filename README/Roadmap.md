@@ -16,7 +16,7 @@
 | Tiered DB | 🟡 部分完成 | `user_data.db` 已用；`cache.db` 未启用，图标缓存目前只在进程内存 |
 | Data Care | 🟡 部分完成 | 备份与重置已完成；缓存清理未做 |
 | Shadow Archive | ⬜ 未开始 | 生成快捷方式时同步归档副本 |
-| Hotkeys | ⬜ 未开始 | 全局快捷键呼出 / 隐藏主窗口 |
+| Hotkeys | ✅ 已完成 | 全局热键唤出主窗口，默认 Ctrl+Alt+G，可在快捷页设置里改；只呼出不隐藏 |
 | Visual Badges | ⬜ 未开始 | 来源角标（Steam / UWP / 本地） |
 | Usage Analytics | ⬜ 未开始 | `run_count` 已记录，但没有热度排行视图 |
 | Update Check | ⬜ 未开始 | 版本检测与更新公告 |
