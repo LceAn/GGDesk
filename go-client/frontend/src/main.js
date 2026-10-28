@@ -309,6 +309,12 @@ function settingsHub() {
             <span>${label}</span>
           </button>
         `).join("")}
+        <div class="settings-nav-footer">
+          <button class="settings-tab settings-back" data-view="quick" title="返回主页">
+            <span class="settings-tab-icon"><i data-lucide="arrow-left"></i></span>
+            <span>返回主页</span>
+          </button>
+        </div>
       </aside>
       <section class="settings-content">
         ${settingsContent()}
@@ -333,10 +339,6 @@ function header(title, subtitle = "") {
       <div>
         <h1>${esc(title)}</h1>
         ${subtitle ? `<p>${esc(subtitle)}</p>` : ""}
-      </div>
-      <div class="summary">
-        <div><strong>${state.overview?.total ?? 0}</strong><span>快捷方式</span></div>
-        <div><strong>${Math.max(0, (state.overview?.categories?.length ?? 1) - 1)}</strong><span>分类</span></div>
       </div>
     </header>
   `;
@@ -386,8 +388,9 @@ function shortcutRow(item, index) {
   const cacheKey = iconKey(item);
   const icon = state.iconCache[cacheKey];
   return `
-    <article class="launcher-result ${state.searchOpen && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" data-tooltip="${esc(item.name)}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.searchOpen && index === state.activeIndex}" tabindex="0">
+    <article class="launcher-result ${state.searchOpen && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.searchOpen && index === state.activeIndex}" tabindex="0">
       ${appIcon(item.name, item.category, icon, item.id)}
+      <span class="launcher-name">${esc(item.name)}</span>
     </article>
   `;
 }
@@ -458,13 +461,13 @@ function shortcutTable(categories) {
     <tr>
       <td>${esc(item.name)}</td>
       <td><select class="row-category" data-id="${item.id}">${options(categories, item.category || "默认")}</select></td>
-      <td>${esc(item.sourceType)}</td>
+      <td>${esc(sourceLabel(item.sourceType))}</td>
       <td>${item.runCount}</td>
       <td class="path-cell" title="${esc(item.exePath || item.lnkPath)}">${esc(item.exePath || item.lnkPath)}</td>
-      <td><button class="danger compact" data-action="delete" data-id="${item.id}">移除</button></td>
+      <td class="cell-action"><button class="danger compact" data-action="delete" data-id="${item.id}">移除</button></td>
     </tr>
   `).join("");
-  return table(["名称", "分类", "来源", "次数", "路径", ""], rows || `<tr><td colspan="6">${empty("暂无快捷方式")}</td></tr>`);
+  return table(["名称", "分类", "来源", "次数", "路径", "操作"], rows || `<tr><td colspan="6" class="table-empty">暂无快捷方式</td></tr>`);
 }
 
 function scanView() {
@@ -498,7 +501,13 @@ function scanView() {
 
 function scanTable() {
   if (!state.scanResults.length) {
-    return `<div class="scan-list scan-list-empty">${empty("暂无扫描结果")}</div>`;
+    return `<div class="scan-list scan-list-empty">
+      <div class="empty empty-scan">
+        <div class="empty-symbol"><i data-lucide="scan-search"></i></div>
+        <strong>还没有扫描结果</strong>
+        <span>勾选「开始菜单」或「应用商店」，或填写一个目录，再点右上角「开始扫描」。</span>
+      </div>
+    </div>`;
   }
   return `<div class="scan-list" role="list" aria-label="扫描发现结果">
     ${state.scanResults.map((item, index) => `
@@ -529,12 +538,12 @@ function outputView() {
           <input id="outputPathInput" value="${esc(state.outputPath)}" placeholder="留空则使用桌面 MyTestShortcuts">
         </label>
         <button class="ghost" id="outputResolve"><i data-lucide="folder-open"></i><span>使用默认路径</span></button>
-        <button class="primary" id="outputSave"><i data-lucide="check"></i><span>保存</span></button>
         <button class="ghost" id="outputPreviewBtn"><i data-lucide="refresh-cw"></i><span>刷新预览</span></button>
+        <button class="primary" id="outputSave"><i data-lucide="check"></i><span>保存</span></button>
       </div>
       ${table(["快捷方式", "目标", "文件"], state.outputPreview.map((item) => `
         <tr><td>${esc(item.name)}</td><td class="path-cell">${esc(item.target)}</td><td class="path-cell">${esc(item.path)}</td></tr>
-      `).join("") || `<tr><td colspan="3">${empty("暂无预览")}</td></tr>`)}
+      `).join("") || `<tr><td colspan="3" class="table-empty">暂无预览</td></tr>`)}
     </section>
   `;
 }
@@ -561,9 +570,9 @@ function dedupView() {
           <span class="range-line"><input id="dedupThreshold" type="range" min="0.1" max="1" step="0.05" value="${state.dedupThreshold}"><output id="dedupThresholdValue">${state.dedupThreshold}</output></span>
         </label>
         <button class="primary" id="dedupAnalyze"><i data-lucide="copy-check"></i><span>开始分析</span></button>
-        <button class="danger" id="dedupClean"><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
+        <button class="danger" id="dedupClean" ${state.dedupGroups.length ? "" : "disabled"}><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
       </div>
-      ${table(["", "建议", "名称", "来源", "次数", "路径"], rows || `<tr><td colspan="6">${empty("尚未分析")}</td></tr>`)}
+      ${table(["", "建议", "名称", "来源", "次数", "路径"], rows || `<tr><td colspan="6" class="table-empty">尚未分析</td></tr>`)}
     </section>
   `;
 }
@@ -573,12 +582,13 @@ function rulesView() {
   return `
     ${header("扫描规则", "配置扫描过滤项和规则列表。")}
     <section class="settings-grid">
-      ${ruleSwitch("enable_blacklist", "启用黑名单", "扫描时跳过黑名单中的文件名。")}
-      ${ruleSwitch("enable_ignored_dirs", "忽略目录", "跳过依赖、缓存等干扰目录。")}
-      ${ruleSwitch("enable_size_filter", "文件大小过滤", "跳过体积异常的可执行文件。")}
-      ${ruleSwitch("enable_deduplication", "扫描时去重", "同一程序只保留一个入口。")}
-      ${ruleSwitch("enable_bad_path", "排除低质量路径", "过滤卸载器、临时目录等低价值目标。")}
-      ${ruleSwitch("enable_smart_root", "智能根目录识别", "从深层路径中识别程序真正的主程序。")}
+      ${ruleSwitch("enable_blacklist", "启用黑名单", "扫描时跳过黑名单中的文件名。", "shield-check")}
+      ${ruleSwitch("enable_ignored_dirs", "忽略目录", "跳过依赖、缓存等干扰目录。", "folder-open")}
+      ${ruleSwitch("enable_size_filter", "文件大小过滤", "跳过体积异常的可执行文件。", "hard-drive")}
+      ${ruleSwitch("enable_deduplication", "扫描时去重", "同一程序只保留一个入口。", "copy-check")}
+      ${ruleSwitch("enable_bad_path", "排除低质量路径", "过滤卸载器、临时目录等低价值目标。", "alert-triangle")}
+      ${ruleSwitch("enable_smart_root", "智能根目录识别", "从深层路径中识别程序真正的主程序。", "scan-search")}
+      ${ruleSwitch("enable_prog_filter", "过滤编程运行时", "跳过 python、node、java 等解释器本体。", "monitor")}
     </section>
     <section class="settings-grid">
       ${listEditor("blocklist", "文件黑名单", "shield-check", bundle.lists?.blocklist)}
@@ -591,17 +601,21 @@ function rulesView() {
 }
 
 function dataView() {
+  const total = state.overview?.total ?? 0;
+  const categoryCount = Math.max(0, (state.overview?.categories?.length ?? 1) - 1);
   return `
     ${header("数据管理", "备份、重置和查看当前数据位置。")}
     <section class="panel data-panel">
       <dl>
+        <dt>快捷方式</dt><dd class="data-strong">${total} 项 · ${categoryCount} 个分类</dd>
         <dt>项目目录</dt><dd>${esc(state.settings?.paths?.projectRoot || "")}</dd>
         <dt>数据库</dt><dd>${esc(state.overview?.dbPath || state.settings?.paths?.userDB || "")}</dd>
         <dt>配置文件</dt><dd>${esc(state.settings?.paths?.configFile || "")}</dd>
+        <dt>输出目录</dt><dd>${esc(state.settings?.settings?.output_path || "桌面 MyTestShortcuts")}</dd>
       </dl>
       <div class="button-row">
-        <button class="primary" id="refreshData"><i data-lucide="refresh-cw"></i><span>刷新数据</span></button>
-        <button class="ghost" id="backupData"><i data-lucide="hard-drive"></i><span>备份数据库</span></button>
+        <button class="ghost" id="refreshData"><i data-lucide="refresh-cw"></i><span>刷新数据</span></button>
+        <button class="primary" id="backupData"><i data-lucide="hard-drive"></i><span>备份数据库</span></button>
         <button class="danger" id="resetData"><i data-lucide="trash-2"></i><span>重置数据库</span></button>
       </div>
     </section>
@@ -609,19 +623,23 @@ function dataView() {
 }
 
 function aboutView() {
+  const total = state.overview?.total ?? 0;
   return `
     ${header("关于", "GGDesk Go 长期维护版。")}
-    <section class="panel">
+    <section class="panel about-panel">
       <div class="about-hero">
         <div class="about-logo">G</div>
-        <div>
+        <div class="about-hero-copy">
           <div class="about-name">GGDesk Go</div>
           <div class="about-tag">以快捷启动为中心的 Windows 工具</div>
         </div>
+        <span class="about-version">v${esc(state.overview?.version || "1.0.0")}</span>
       </div>
       <div class="about-grid">
-        <div class="about-item"><div class="about-key">运行时</div><div class="about-val">Go + Wails</div></div>
+        <div class="about-item"><div class="about-key">运行时</div><div class="about-val">Go + Wails v2 · WebView2</div></div>
+        <div class="about-item"><div class="about-key">数据规模</div><div class="about-val">${total} 个快捷方式 · ${Math.max(0, (state.overview?.categories?.length ?? 1) - 1)} 个分类</div></div>
         <div class="about-item"><div class="about-key">数据库</div><div class="about-val about-path">${esc(state.overview?.dbPath || "")}</div></div>
+        <div class="about-item"><div class="about-key">配置文件</div><div class="about-val about-path">${esc(state.settings?.paths?.configFile || "")}</div></div>
       </div>
     </section>
   `;
@@ -1341,11 +1359,11 @@ function table(headers, rows) {
   `;
 }
 
-function ruleSwitch(key, label, description = "") {
+function ruleSwitch(key, label, description = "", icon = "sliders-horizontal") {
   const checked = (state.settings?.rules?.[key] ?? "true") === "true";
-  return `<div class="panel">
-    <div class="panel-heading"><span class="panel-icon"><i data-lucide="sliders-horizontal"></i></span><div><h2>${esc(label)}</h2>${description ? `<p>${esc(description)}</p>` : ""}</div></div>
-    <label class="checkline"><input data-rule="${key}" type="checkbox" ${checked ? "checked" : ""}> <span>${checked ? "已启用" : "已停用"}</span></label>
+  return `<div class="panel rule-card">
+    <div class="panel-heading"><span class="panel-icon"><i data-lucide="${icon}"></i></span><div><h2>${esc(label)}</h2>${description ? `<p>${esc(description)}</p>` : ""}</div></div>
+    <label class="checkline rule-toggle"><input data-rule="${key}" type="checkbox" ${checked ? "checked" : ""}> <span>${checked ? "已启用" : "已停用"}</span></label>
   </div>`;
 }
 
@@ -1487,7 +1505,7 @@ function handleImageError(event) {
 function applyLauncherSize() {
   const root = document.documentElement;
   root.style.setProperty("--launcher-icon-size", `${state.iconSize}px`);
-  root.style.setProperty("--launcher-cell-size", `${Math.max(62, state.iconSize + 22)}px`);
+  root.style.setProperty("--launcher-cell-width", `${Math.max(92, state.iconSize + 38)}px`);
 }
 
 function handleWindowResize() {
@@ -1591,12 +1609,15 @@ function showToast(message, type = "success") {
 function renderToast() {
   const toast = document.querySelector("#toast");
   if (!toast) return;
+  const visible = Boolean(state.toast);
   const isError = state.toastType === "error";
-  toast.classList.toggle("error", Boolean(state.toast) && isError);
-  toast.innerHTML = state.toast
+  // `.toast` 默认 opacity:0，只有加上 visible 才会淡入；漏掉这一步提示框永远不可见。
+  toast.classList.toggle("visible", visible);
+  toast.classList.toggle("error", visible && isError);
+  toast.innerHTML = visible
     ? `<i data-lucide="${isError ? "alert-triangle" : "check-circle-2"}"></i><span></span>`
     : "";
-  if (state.toast) {
+  if (visible) {
     toast.querySelector("span").textContent = state.toast;
     drawActionIcons();
   }
