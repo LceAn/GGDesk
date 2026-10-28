@@ -37,6 +37,9 @@ type App struct {
 // scanEventName 是扫描进度事件的名称，前端 EventsOn 订阅同名事件。
 const scanEventName = "scan:progress"
 
+// scanResultEventName 携带增量扫描结果，前端收到后即时追加到列表。
+const scanResultEventName = "scan:results"
+
 // ScanProgress 描述一次扫描的实时进度。Total 未知（目录深度不可预判），
 // 因此只上报已发现数量与当前处理路径。
 type ScanProgress struct {
@@ -644,8 +647,26 @@ func (a *App) ScanPrograms(options ScanOptions) (results []ScanResult, err error
 		lastEmit = time.Now()
 		emit(phase, current, false)
 	}
+
+	// 结果流式推送：攒一小批再发，避免每个文件一次事件把 WebView 压垮。
+	pending := []ScanResult{}
+	lastBatch := time.Time{}
+	flush := func(force bool) {
+		if len(pending) == 0 || a.ctx == nil {
+			return
+		}
+		if !force && time.Since(lastBatch) < 220*time.Millisecond {
+			return
+		}
+		batch := pending
+		pending = []ScanResult{}
+		lastBatch = time.Now()
+		wailsruntime.EventsEmit(a.ctx, scanResultEventName, batch)
+	}
 	// 无论正常结束、达到上限还是被取消，都要发一次终态，否则前端会一直转圈。
 	defer func() { emit("done", "", true) }()
+	// defer 是后进先出：这条最后注册，因此会先于终态执行，保证结果先到、进度条后收。
+	defer flush(true)
 
 	add := func(result ScanResult) bool {
 		if a.scanCancelled.Load() {
@@ -685,6 +706,8 @@ func (a *App) ScanPrograms(options ScanOptions) (results []ScanResult, err error
 		// UWP 的 args 由 AppID 推导。
 		result.Args = uwpArgs(result)
 		results = append(results, result)
+		pending = append(pending, result)
+		flush(false)
 		return true
 	}
 

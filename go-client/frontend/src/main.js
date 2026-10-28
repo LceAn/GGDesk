@@ -205,7 +205,10 @@ function renderShell() {
     window.addEventListener("blur", closeShortcutMenu);
     window.addEventListener("resize", handleWindowResize);
     // 扫描进度由后端事件推送，只订阅一次，避免重复绑定导致重复刷新。
-    if (typeof EventsOn === "function") EventsOn("scan:progress", handleScanProgress);
+    if (typeof EventsOn === "function") {
+      EventsOn("scan:progress", handleScanProgress);
+      EventsOn("scan:results", handleScanResults);
+    }
     renderShell.bound = true;
   }
   render();
@@ -493,13 +496,13 @@ function scanView() {
         <button class="ghost compact" id="stopScan" ${state.scanStopping ? "disabled" : ""}>${state.scanStopping ? "停止中" : "停止"}</button>
       </div>` : ""}
       <div class="scan-results-heading">
-        <div><h2>发现结果</h2><span aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span></div>
+        <div><h2>发现结果</h2><span id="scanResultCount" aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span></div>
         <div class="scan-result-actions">
           <button class="ghost compact" data-scan-select-all ${state.scanResults.length ? "" : "disabled"}><i data-lucide="check-circle-2"></i><span>全选新增</span></button>
           <button class="ghost compact" data-scan-clear ${state.scanResults.length ? "" : "disabled"}><i data-lucide="x"></i><span>清空</span></button>
         </div>
       </div>
-      ${scanTable()}
+      <div id="scanResultsBody">${scanTable()}</div>
       <div class="scan-footer-actions">
         <button class="ghost" id="addScanButton" ${selected ? "" : "disabled"}><i data-lucide="layout-grid"></i><span>加入快捷页</span></button>
         <button class="primary" id="generateButton" ${selected ? "" : "disabled"}><i data-lucide="file-output"></i><span>生成快捷方式</span></button>
@@ -1215,6 +1218,8 @@ async function runScan() {
   state.busy = true;
   state.scanStopping = false;
   state.scanProgress = { phase: "", found: 0, current: "", done: false };
+  // 清空上一轮结果，否则流式追加会和旧列表混在一起。
+  state.scanResults = [];
   state.includeStartMenu = document.querySelector("#scanStartMenu")?.checked ?? state.includeStartMenu;
   state.includeUWP = document.querySelector("#scanUWP")?.checked ?? state.includeUWP;
   const scanPath = document.querySelector("#scanPath")?.value || "";
@@ -1234,6 +1239,10 @@ async function runScan() {
       ? `已停止，保留 ${state.scanResults.length} 项`
       : `发现 ${state.scanResults.length} 项`);
   } finally {
+    if (scanResultsTimer) {
+      clearTimeout(scanResultsTimer);
+      scanResultsTimer = null;
+    }
     state.busy = false;
     state.scanStopping = false;
     state.scanProgress = null;
@@ -1245,6 +1254,39 @@ function handleScanProgress(progress) {
   if (!state.busy) return;
   state.scanProgress = progress || null;
   paintScanProgress();
+}
+
+let scanResultsTimer = null;
+
+function handleScanResults(batch) {
+  if (!state.busy || !Array.isArray(batch) || !batch.length) return;
+  state.scanResults.push(...batch);
+  queueScanResultsRender();
+}
+
+// 结果可能每 200ms 来一批，合并成一次局部重绘，别打断用户在页面上的操作。
+function queueScanResultsRender() {
+  if (scanResultsTimer) return;
+  scanResultsTimer = setTimeout(() => {
+    scanResultsTimer = null;
+    renderScanResults();
+  }, 150);
+}
+
+function renderScanResults() {
+  const body = document.querySelector("#scanResultsBody");
+  if (!body) return;
+  body.innerHTML = scanTable();
+  drawActionIcons();
+  const count = document.querySelector("#scanResultCount");
+  if (count) {
+    count.textContent = state.scanResults.length
+      ? `已选择 ${selectedScanCount()} / ${state.scanResults.length}`
+      : "扫描结果会显示在这里";
+  }
+  document.querySelectorAll("[data-scan-select-all], [data-scan-clear]").forEach((button) => {
+    button.disabled = !state.scanResults.length;
+  });
 }
 
 // 进度事件每秒可能来好几次，直接改文本节点，避免整页重绘打断输入和滚动。
