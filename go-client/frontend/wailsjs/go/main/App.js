@@ -114,6 +114,10 @@ export function SetShortcutPinned(arg1, arg2) {
   return window['go']['main']['App']['SetShortcutPinned'](arg1, arg2);
 }
 
+export function TargetExists(arg1) {
+  return window['go']['main']['App']['TargetExists'](arg1);
+}
+
 export function UpdateShortcutCategory(arg1, arg2) {
   return window['go']['main']['App']['UpdateShortcutCategory'](arg1, arg2);
 }

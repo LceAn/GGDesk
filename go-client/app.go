@@ -460,6 +460,23 @@ func (a *App) DeleteShortcut(id int64) error {
 	return err
 }
 
+// TargetExists 判断某个目标是否已经在库中。前端在扫描结果里切换候选主程序后，
+// 用它重新判定该项应该显示「新增」还是「已存在」。
+func (a *App) TargetExists(target string) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	key := normalizeTarget(target)
+	if key == "" {
+		return false, nil
+	}
+	existing, err := a.existingTargets()
+	if err != nil {
+		return false, err
+	}
+	return existing[key], nil
+}
+
 // SetShortcutPinned 把快捷方式固定到列表最前，或取消固定。
 func (a *App) SetShortcutPinned(id int64, pinned bool) error {
 	if err := a.ensureDB(); err != nil {

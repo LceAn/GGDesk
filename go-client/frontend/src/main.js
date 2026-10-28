@@ -34,6 +34,7 @@ import {
   Moon,
   Pin,
   PinOff,
+  Layers,
   Tag,
   Trash2,
   X,
@@ -68,6 +69,7 @@ import {
   SaveSettingsBundle,
   ScanPrograms,
   SetShortcutPinned,
+  TargetExists,
   UpdateShortcutCategory,
   UpdateShortcutName,
 } from "../wailsjs/go/main/App";
@@ -107,6 +109,7 @@ const ACTION_ICONS = {
   Moon,
   Pin,
   PinOff,
+  Layers,
   Tag,
   Trash2,
   X,
@@ -546,7 +549,10 @@ function scanTable() {
         <div class="scan-result-icon ${toneFor(item.category)}">${initials(item.name)}</div>
         <div class="scan-result-copy">
           <strong>${esc(item.name)}</strong>
-          <span class="scan-result-path" title="${esc(scanPathLabel(item))}">${esc(scanPathLabel(item))}</span>
+          <div class="scan-result-meta">
+            <span class="scan-result-path" title="${esc(scanPathLabel(item))}">${esc(scanPathLabel(item))}</span>
+            ${(item.allExes?.length || 0) > 1 ? `<button type="button" class="scan-candidate-trigger" data-scan-candidates="${index}" title="共 ${item.allExes.length} 个候选，点击切换主程序">${item.allExes.length} 个候选</button>` : ""}
+          </div>
         </div>
         <span class="scan-result-category">${esc(item.category || "默认")}</span>
         <span class="scan-result-source">${esc(sourceLabel(item.sourceType))}</span>
@@ -783,6 +789,12 @@ async function handleClick(event) {
     } catch (error) {
       showToast(readableError(error), "error");
     }
+    return;
+  }
+
+  const candidateTrigger = event.target.closest("[data-scan-candidates]");
+  if (candidateTrigger) {
+    await pickScanCandidate(Number(candidateTrigger.dataset.scanCandidates));
     return;
   }
 
@@ -1217,6 +1229,99 @@ function openShortcutDialog({ title, message = "", value = null, confirmLabel = 
       dialog.querySelector("[data-dialog-cancel]")?.focus();
     }
   });
+}
+
+function baseName(path) {
+  const parts = String(path || "").split(/[\\/]/);
+  return parts[parts.length - 1] || String(path || "");
+}
+
+function formatSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+
+// 智能选根目录偶尔会挑错主程序，这里把后端排好序的候选列出来让人手动指定。
+function openScanCandidateDialog(item) {
+  const dialog = document.querySelector("#shortcutDialog");
+  const candidates = Array.isArray(item?.allExes) ? item.allExes : [];
+  if (!dialog || candidates.length < 2) return Promise.resolve(null);
+  const current = item.exePath || "";
+  dialog.innerHTML = `
+    <div class="shortcut-dialog-card is-wide" role="dialog" aria-modal="true" aria-labelledby="candidateDialogTitle">
+      <div class="shortcut-dialog-heading">
+        <span class="shortcut-dialog-icon"><i data-lucide="layers"></i></span>
+        <div>
+          <h2 id="candidateDialogTitle">选择主程序</h2>
+          <p>${esc(item.name)} · 共 ${candidates.length} 个候选，评分高的排在前面。</p>
+        </div>
+      </div>
+      <div class="candidate-list" role="listbox" aria-label="候选主程序">
+        ${candidates.map((exe, index) => `
+          <button type="button" class="candidate-item ${exe.path === current ? "is-active" : ""}" data-candidate="${esc(exe.path)}" role="option" aria-selected="${exe.path === current}">
+            <span class="candidate-rank">${index + 1}</span>
+            <span class="candidate-copy">
+              <strong>${esc(exe.name || baseName(exe.path))}</strong>
+              <span>${esc(exe.relPath || exe.path)}</span>
+            </span>
+            <span class="candidate-size">${formatSize(exe.size)}</span>
+            ${exe.path === current ? `<i data-lucide="check"></i>` : ""}
+          </button>
+        `).join("")}
+      </div>
+      <div class="shortcut-dialog-actions">
+        <button type="button" class="ghost" data-dialog-cancel>取消</button>
+      </div>
+    </div>
+  `;
+  dialog.hidden = false;
+  drawActionIcons();
+
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      dialog.hidden = true;
+      dialog.innerHTML = "";
+      dialog.removeEventListener("click", onClick);
+      document.removeEventListener("keydown", onKeyDown, true);
+      resolve(value);
+    };
+    const onClick = (event) => {
+      event.stopPropagation();
+      const pick = event.target.closest("[data-candidate]");
+      if (pick) {
+        finish(pick.dataset.candidate);
+        return;
+      }
+      if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish(null);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+      }
+    };
+    dialog.addEventListener("click", onClick);
+    document.addEventListener("keydown", onKeyDown, true);
+    dialog.querySelector(".candidate-item.is-active, .candidate-item")?.focus();
+  });
+}
+
+async function pickScanCandidate(index) {
+  const item = state.scanResults[index];
+  if (!item) return;
+  const chosen = await openScanCandidateDialog(item);
+  if (!chosen || chosen === item.exePath) return;
+  item.exePath = chosen;
+  try {
+    // 换过目标后「新增 / 已存在」可能变化，重新问一次后端。
+    item.status = (await TargetExists(chosen)) ? "已存在" : "新增";
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+  renderScanResults();
 }
 
 function drawActionIcons() {

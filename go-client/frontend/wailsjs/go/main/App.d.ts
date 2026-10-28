@@ -58,6 +58,8 @@ export function ScanPrograms(arg1:main.ScanOptions):Promise<Array<main.ScanResul
 
 export function SetShortcutPinned(arg1:number,arg2:boolean):Promise<void>;
 
+export function TargetExists(arg1:string):Promise<boolean>;
+
 export function UpdateShortcutCategory(arg1:number,arg2:string):Promise<void>;
 
 export function UpdateShortcutName(arg1:number,arg2:string):Promise<void>;
