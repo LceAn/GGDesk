@@ -19,6 +19,9 @@ import (
 
 const defaultCategory = "默认"
 
+// appVersion 展示在「关于」页，随发布手动更新。
+const appVersion = "1.0.0"
+
 type App struct {
 	ctx    context.Context
 	db     *sql.DB
@@ -32,6 +35,7 @@ type Overview struct {
 	Categories  []string `json:"categories"`
 	Accent      string   `json:"accent"`
 	RuntimeNote string   `json:"runtimeNote"`
+	Version     string   `json:"version"`
 }
 
 type Shortcut struct {
@@ -229,6 +233,7 @@ func (a *App) GetOverview() (Overview, error) {
 		Categories:  categories,
 		Accent:      "#1a73e8",
 		RuntimeNote: "Go 后端 + Wails WebView，扫描和数据操作会逐步迁到后台任务。",
+		Version:     appVersion,
 	}, nil
 }
 

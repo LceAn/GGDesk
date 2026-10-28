@@ -150,6 +150,7 @@ export namespace main {
 	    categories: string[];
 	    accent: string;
 	    runtimeNote: string;
+	    version: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Overview(source);
@@ -162,6 +163,7 @@ export namespace main {
 	        this.categories = source["categories"];
 	        this.accent = source["accent"];
 	        this.runtimeNote = source["runtimeNote"];
+	        this.version = source["version"];
 	    }
 	}
 	export class ScanExeInfo {
