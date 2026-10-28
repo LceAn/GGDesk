@@ -68,6 +68,7 @@ type Shortcut struct {
 	SourceType string `json:"sourceType"`
 	Category   string `json:"category"`
 	RunCount   int    `json:"runCount"`
+	Pinned     bool   `json:"pinned"`
 	AddedAt    string `json:"addedAt"`
 }
 
@@ -177,6 +178,10 @@ func (a *App) initSchema() error {
 	if err := a.ensureColumn("shortcuts", "category", "TEXT DEFAULT '默认'"); err != nil {
 		return err
 	}
+	// 老库可能还没有 is_pinned（Beta 期建的表），补一列让置顶在升级后可用。
+	if err := a.ensureColumn("shortcuts", "is_pinned", "BOOLEAN DEFAULT 0"); err != nil {
+		return err
+	}
 	if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, ?)`, defaultCategory, 0); err != nil {
 		return err
 	}
@@ -269,6 +274,8 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	case "added":
 		orderBy = "added_at DESC"
 	}
+	// 置顶项永远排在最前，其余按用户选择的方式排序。
+	orderBy = "COALESCE(is_pinned, 0) DESC, " + orderBy
 
 	query := strings.TrimSpace(filter.Query)
 	category := strings.TrimSpace(filter.Category)
@@ -285,7 +292,8 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	}
 
 	sqlText := `SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
-		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0), COALESCE(added_at, '')
+		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
+		COALESCE(is_pinned, 0), COALESCE(added_at, '')
 		FROM shortcuts`
 	if len(where) > 0 {
 		sqlText += " WHERE " + strings.Join(where, " AND ")
@@ -301,7 +309,7 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	shortcuts := []Shortcut{}
 	for rows.Next() {
 		var s Shortcut
-		if err := rows.Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.AddedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt); err != nil {
 			return nil, err
 		}
 		shortcuts = append(shortcuts, s)
@@ -452,6 +460,25 @@ func (a *App) DeleteShortcut(id int64) error {
 	return err
 }
 
+// SetShortcutPinned 把快捷方式固定到列表最前，或取消固定。
+func (a *App) SetShortcutPinned(id int64, pinned bool) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	result, err := a.db.Exec(`UPDATE shortcuts SET is_pinned = ? WHERE id = ?`, pinned, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (a *App) AutoClassify() (int, error) {
 	if err := a.ensureDB(); err != nil {
 		return 0, err
@@ -587,9 +614,10 @@ func (a *App) OpenFileLocation(id int64) error {
 func (a *App) getShortcut(id int64) (Shortcut, error) {
 	var s Shortcut
 	err := a.db.QueryRow(`SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
-		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0), COALESCE(added_at, '')
+		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
+		COALESCE(is_pinned, 0), COALESCE(added_at, '')
 		FROM shortcuts WHERE id = ?`, id).
-		Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.AddedAt)
+		Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt)
 	return s, err
 }
 

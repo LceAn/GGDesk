@@ -56,6 +56,8 @@ export function SaveSettingsBundle(arg1:main.SettingsBundle):Promise<void>;
 
 export function ScanPrograms(arg1:main.ScanOptions):Promise<Array<main.ScanResult>>;
 
+export function SetShortcutPinned(arg1:number,arg2:boolean):Promise<void>;
+
 export function UpdateShortcutCategory(arg1:number,arg2:string):Promise<void>;
 
 export function UpdateShortcutName(arg1:number,arg2:string):Promise<void>;

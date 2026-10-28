@@ -32,6 +32,8 @@ import {
   Sparkles,
   Sun,
   Moon,
+  Pin,
+  PinOff,
   Tag,
   Trash2,
   X,
@@ -65,6 +67,7 @@ import {
   SaveOutputPath,
   SaveSettingsBundle,
   ScanPrograms,
+  SetShortcutPinned,
   UpdateShortcutCategory,
   UpdateShortcutName,
 } from "../wailsjs/go/main/App";
@@ -102,6 +105,8 @@ const ACTION_ICONS = {
   Sparkles,
   Sun,
   Moon,
+  Pin,
+  PinOff,
   Tag,
   Trash2,
   X,
@@ -397,6 +402,7 @@ function shortcutRow(item, index) {
   const icon = state.iconCache[cacheKey];
   return `
     <article class="launcher-result ${state.searchOpen && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.searchOpen && index === state.activeIndex}" tabindex="0">
+      ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
       ${appIcon(item.name, item.category, icon, item.id)}
       <span class="launcher-name">${esc(item.name)}</span>
     </article>
@@ -958,6 +964,7 @@ function renderShortcutMainMenu(menu, item) {
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("locate", "folder-open", "打开文件位置", { disabled: !fileTarget })}
     ${contextMenuButton("copy-path", "copy", "复制目标路径", { disabled: !target })}
+    ${contextMenuButton("pin", item.pinned ? "pin-off" : "pin", item.pinned ? "取消固定" : "固定到最前")}
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("category-list", "folder-input", "移动到分类", { trailingIcon: "chevron-right" })}
     ${contextMenuButton("rename", "pencil", "重命名")}
@@ -1102,6 +1109,11 @@ async function runShortcutAction(action, id, value = "") {
     const copied = await ClipboardSetText(target);
     if (!copied) throw new Error("写入剪贴板失败");
     showToast("目标路径已复制");
+  } else if (action === "pin") {
+    const next = !item?.pinned;
+    await SetShortcutPinned(id, next);
+    await loadShortcuts();
+    showToast(next ? "已固定到最前" : "已取消固定");
   } else if (action === "move") {
     await UpdateShortcutCategory(id, value);
     await loadShortcuts();

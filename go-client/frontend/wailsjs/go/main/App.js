@@ -110,6 +110,10 @@ export function ScanPrograms(arg1) {
   return window['go']['main']['App']['ScanPrograms'](arg1);
 }
 
+export function SetShortcutPinned(arg1, arg2) {
+  return window['go']['main']['App']['SetShortcutPinned'](arg1, arg2);
+}
+
 export function UpdateShortcutCategory(arg1, arg2) {
   return window['go']['main']['App']['UpdateShortcutCategory'](arg1, arg2);
 }

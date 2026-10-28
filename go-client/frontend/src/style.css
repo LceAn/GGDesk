@@ -138,6 +138,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .launcher-result:active { transform: scale(.94); }
 .launcher-result:focus-visible { z-index: 21; outline: 2px solid var(--accent); outline-offset: 1px; }
 .launcher-name { max-width: 100%; overflow: hidden; color: var(--text); font-size: 12px; line-height: 1.4; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.launcher-pin { position: absolute; top: 5px; right: 5px; z-index: 2; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 4px rgba(20, 30, 45, .28); color: #fff; }
+.launcher-pin svg { width: 9px; height: 9px; stroke-width: 2.6; }
+:root[data-theme="dark"] .launcher-pin { color: #0d1b2a; }
 .launcher-result:hover .launcher-name, .launcher-result.active .launcher-name, .launcher-result.context-open .launcher-name { color: var(--text-strong); }
 .app-icon { display: grid; place-items: center; width: var(--launcher-icon-size); height: var(--launcher-icon-size); overflow: hidden; border-radius: 12px; color: #fff; font-size: 15px; font-weight: 700; box-shadow: 0 2px 6px rgba(54, 67, 82, .16); transition: transform var(--ease), filter var(--ease); }
 .launcher-result:hover .app-icon { transform: scale(1.06); filter: saturate(1.04); }

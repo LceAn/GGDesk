@@ -127,3 +127,61 @@ func TestBackfillCategoriesReleasesReadConnectionBeforeWriting(t *testing.T) {
 		t.Fatalf("category count = %d, want 2", count)
 	}
 }
+
+func TestListShortcutsPutsPinnedItemsFirst(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE shortcuts (
+		id INTEGER PRIMARY KEY, name TEXT, exe_path TEXT, lnk_path TEXT, args TEXT,
+		source_type TEXT, category TEXT, run_count INTEGER, is_pinned BOOLEAN, added_at TEXT
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO shortcuts VALUES
+		(1, 'Alpha', '', '', '', 'custom', '默认', 0, 0, ''),
+		(2, 'Zulu',  '', '', '', 'custom', '默认', 0, 1, '')`); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{db: db}
+	rows, err := app.ListShortcuts(ShortcutFilter{SortBy: "name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Name != "Zulu" || !rows[0].Pinned {
+		t.Fatalf("pinned shortcut should come first, got %+v", rows)
+	}
+	if rows[1].Name != "Alpha" || rows[1].Pinned {
+		t.Fatalf("unpinned shortcut should follow, got %+v", rows[1])
+	}
+}
+
+func TestSetShortcutPinnedTogglesFlag(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE shortcuts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, is_pinned BOOLEAN DEFAULT 0);
+		INSERT INTO shortcuts(id, name) VALUES (1, 'Demo')`); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{db: db}
+	if err := app.SetShortcutPinned(1, true); err != nil {
+		t.Fatal(err)
+	}
+	var pinned bool
+	if err := db.QueryRow(`SELECT is_pinned FROM shortcuts WHERE id = 1`).Scan(&pinned); err != nil {
+		t.Fatal(err)
+	}
+	if !pinned {
+		t.Fatal("expected shortcut to be pinned")
+	}
+	if err := app.SetShortcutPinned(99, true); err == nil {
+		t.Fatal("pinning a missing shortcut should fail")
+	}
+}
