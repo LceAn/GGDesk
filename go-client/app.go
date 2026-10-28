@@ -115,6 +115,7 @@ func (a *App) startup(ctx context.Context) {
 	if a.hotkey != nil {
 		a.hotkey.start(ctx, a.hotkeySetting())
 	}
+	a.restoreWindowGeometry()
 }
 
 // hotkeySetting 读取配置里的全局热键；配置读不到时退回默认值。
