@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -40,5 +42,88 @@ func TestNormalizeTargetAndFilesystemDetection(t *testing.T) {
 	}
 	if looksLikeFilesystemPath("shell:AppsFolder\\Vendor.App") {
 		t.Fatal("UWP shell target should not be treated as a filesystem path")
+	}
+}
+
+func TestFindProjectRootWalksParentDirectories(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data", "user_data.db"), []byte("fixture"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(root, "go-client", "build", "bin")
+	got := findProjectRoot(start)
+	if got != root {
+		t.Fatalf("findProjectRoot() = %q, want %q", got, root)
+	}
+}
+
+func TestShortcutFileTargetFallsBackToExistingLink(t *testing.T) {
+	linkPath := filepath.Join(t.TempDir(), "Demo.lnk")
+	if err := os.WriteFile(linkPath, []byte("fixture"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := shortcutFileTarget(Shortcut{
+		ExePath: "InvalidAppAlias",
+		LnkPath: linkPath,
+	})
+	if got != linkPath {
+		t.Fatalf("shortcutFileTarget() = %q, want %q", got, linkPath)
+	}
+}
+
+func TestUpdateShortcutName(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE shortcuts (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO shortcuts(id, name) VALUES (1, 'Before')`); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{db: db}
+	if err := app.UpdateShortcutName(1, "  After  "); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := db.QueryRow(`SELECT name FROM shortcuts WHERE id = 1`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "After" {
+		t.Fatalf("updated name = %q, want %q", got, "After")
+	}
+	if err := app.UpdateShortcutName(1, "   "); err == nil {
+		t.Fatal("empty name should be rejected")
+	}
+}
+
+func TestBackfillCategoriesReleasesReadConnectionBeforeWriting(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE shortcuts (category TEXT); CREATE TABLE categories (name TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO shortcuts(category) VALUES ('开发'), ('办公'), ('开发')`); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{db: db}
+	if err := app.backfillCategories(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM categories`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("category count = %d, want 2", count)
 	}
 }

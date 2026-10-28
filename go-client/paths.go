@@ -8,12 +8,36 @@ import (
 const defaultOutputFolderName = "MyTestShortcuts"
 
 func projectRoot() string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return "."
+	starts := []string{}
+	if wd, err := os.Getwd(); err == nil {
+		starts = append(starts, wd)
 	}
-	dir := wd
-	for i := 0; i < 8; i++ {
+	if executable, err := os.Executable(); err == nil {
+		starts = append(starts, filepath.Dir(executable))
+	}
+	for _, start := range starts {
+		if root := findProjectRoot(start); root != "" {
+			return root
+		}
+	}
+
+	// Installed Windows apps often run with a read-only working directory.
+	// Keep runtime state in a user-writable location when the repo is absent.
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		return filepath.Join(localAppData, "GGDesk")
+	}
+	if configDir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(configDir, "GGDesk")
+	}
+	return filepath.Join(os.TempDir(), "GGDesk")
+}
+
+func findProjectRoot(start string) string {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return ""
+	}
+	for i := 0; i < 12; i++ {
 		if _, err := os.Stat(filepath.Join(dir, "data", "user_data.db")); err == nil {
 			return dir
 		}
@@ -26,10 +50,7 @@ func projectRoot() string {
 		}
 		dir = parent
 	}
-	if filepath.Base(wd) == "go-client" {
-		return filepath.Dir(wd)
-	}
-	return wd
+	return ""
 }
 
 func configDir() string {

@@ -19,14 +19,14 @@ func main() {
 	// Create application with options
 	err := wails.Run(&options.App{
 		Title:     "GGDesk",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  980,
-		MinHeight: 660,
+		Width:     1120,
+		Height:    760,
+		MinWidth:  760,
+		MinHeight: 560,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		// 无边框 + 透明背景：由前端绘制自定义标题栏，配合 Mica 实现圆角玻璃窗口。
+		// 无边框 + 透明背景：由前端绘制自定义标题栏，Acrylic 提供系统级玻璃采样。
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		OnStartup:        app.startup,
@@ -36,7 +36,7 @@ func main() {
 		Windows: &windows.Options{
 			WebviewIsTransparent: true,
 			WindowIsTranslucent:  true,
-			BackdropType:         windows.Mica,
+			BackdropType:         windows.Acrylic,
 			Theme:                windows.SystemDefault,
 		},
 	})

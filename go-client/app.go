@@ -60,17 +60,17 @@ type ScanOptions struct {
 }
 
 type ScanResult struct {
-	Name         string       `json:"name"`
-	ExePath      string       `json:"exePath"`
-	LnkPath      string       `json:"lnkPath"`
-	Args         string       `json:"args"`
-	SelectedExes []string     `json:"selectedExes"`
+	Name         string        `json:"name"`
+	ExePath      string        `json:"exePath"`
+	LnkPath      string        `json:"lnkPath"`
+	Args         string        `json:"args"`
+	SelectedExes []string      `json:"selectedExes"`
 	AllExes      []ScanExeInfo `json:"allExes"`
-	SourceType   string       `json:"sourceType"`
-	RootPath     string       `json:"rootPath"`
-	Category     string       `json:"category"`
-	Status       string       `json:"status"`
-	Selected     bool         `json:"selected"`
+	SourceType   string        `json:"sourceType"`
+	RootPath     string        `json:"rootPath"`
+	Category     string        `json:"category"`
+	Status       string        `json:"status"`
+	Selected     bool          `json:"selected"`
 }
 
 func NewApp() *App {
@@ -81,6 +81,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	if err := a.ensureDB(); err != nil {
 		fmt.Println("database startup:", err)
+		return
 	}
 }
 
@@ -187,17 +188,27 @@ func (a *App) backfillCategories() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	values := []string{}
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return err
 		}
-		if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, cleanCategory(name)); err != nil {
+		values = append(values, cleanCategory(name))
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, name := range values {
+		if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, name); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
 func (a *App) GetOverview() (Overview, error) {
@@ -382,6 +393,31 @@ func (a *App) UpdateShortcutCategory(id int64, category string) error {
 	return err
 }
 
+func (a *App) UpdateShortcutName(id int64, name string) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("快捷方式名称不能为空")
+	}
+	if len([]rune(name)) > 120 {
+		return errors.New("快捷方式名称不能超过 120 个字符")
+	}
+	result, err := a.db.Exec(`UPDATE shortcuts SET name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (a *App) DeleteShortcut(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
@@ -443,6 +479,64 @@ func (a *App) LaunchShortcut(id int64) error {
 	return nil
 }
 
+func (a *App) LaunchShortcutAsAdmin(id int64) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	s, err := a.getShortcut(id)
+	if err != nil {
+		return err
+	}
+	target := shortcutFileTarget(s)
+	if target == "" {
+		return errors.New("没有可用于管理员启动的文件目标")
+	}
+	args := strings.TrimSpace(s.Args)
+	if strings.EqualFold(filepath.Ext(target), ".lnk") || strings.HasPrefix(strings.ToLower(args), "shell:appsfolder") {
+		args = ""
+	}
+	if err := launchElevated(target, args); err != nil {
+		return err
+	}
+	_, _ = a.db.Exec(`UPDATE shortcuts SET run_count = run_count + 1 WHERE id = ?`, id)
+	return nil
+}
+
+func (a *App) GetShortcutTarget(id int64) (string, error) {
+	if err := a.ensureDB(); err != nil {
+		return "", err
+	}
+	s, err := a.getShortcut(id)
+	if err != nil {
+		return "", err
+	}
+	if target := shortcutFileTarget(s); target != "" {
+		return target, nil
+	}
+	if s.SourceType == "uwp" && strings.TrimSpace(s.Args) != "" {
+		return strings.TrimSpace(s.Args), nil
+	}
+	return "", errors.New("没有可复制的目标路径")
+}
+
+func shortcutFileTarget(s Shortcut) string {
+	candidates := []string{strings.TrimSpace(s.ExePath), strings.TrimSpace(s.LnkPath)}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	for _, candidate := range candidates {
+		if filepath.IsAbs(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func (a *App) OpenFileLocation(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
@@ -495,11 +589,11 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 		lists = defaultScanLists()
 	}
 
-	// 预处理列表为 map/set，便于快速查找。
-	blocklist := toLowerSet(lists["blocklist"])
-	ignoredDirs := toLowerSet(lists["ignored_dirs"])
+	// 预处理列表为 map/set，便于快速查找。黑名单与忽略目录受 [Rules] 开关控制。
+	blocklist, ignoredDirs := effectiveScanSets(rules, lists)
 	progRuntimes := toLowerSet(lists["prog_runtimes"])
 	badPathKws := lists["bad_path_keywords"]
+	dedupe := stringsEqualFold(rules["enable_deduplication"], "true")
 
 	results := []ScanResult{}
 	// 扫描期去重：同名项按源优先级保留高优先级（custom>uwp>start_menu）。
@@ -510,19 +604,21 @@ func (a *App) ScanPrograms(options ScanOptions) ([]ScanResult, error) {
 			return false
 		}
 		key := strings.ToLower(result.Name)
-		if prio, found := seen[key]; found {
-			if sourcePriority(result.SourceType) <= prio {
-				return true // 优先级不高于已存在项，丢弃。
-			}
-			// 优先级更高，移除旧的同类项。
-			for i, r := range results {
-				if strings.ToLower(r.Name) == key {
-					results = append(results[:i], results[i+1:]...)
-					break
+		if dedupe {
+			if prio, found := seen[key]; found {
+				if sourcePriority(result.SourceType) <= prio {
+					return true // 优先级不高于已存在项，丢弃。
+				}
+				// 优先级更高，移除旧的同类项。
+				for i, r := range results {
+					if strings.ToLower(r.Name) == key {
+						results = append(results[:i], results[i+1:]...)
+						break
+					}
 				}
 			}
+			seen[key] = sourcePriority(result.SourceType)
 		}
-		seen[key] = sourcePriority(result.SourceType)
 
 		// 计算状态：是否已入库。
 		exeKey := normalizeTarget(result.ExePath)
@@ -777,6 +873,21 @@ func defaultScanLists() map[string][]string {
 		out[k] = v
 	}
 	return out
+}
+
+// effectiveScanSets 把 [Rules] 里的开关落到实际生效的集合上。
+// 关闭黑名单/忽略目录时返回空集合，扫描逻辑无需再判断开关，
+// 避免出现「界面上关了、实际还在过滤」的假开关。
+func effectiveScanSets(rules map[string]string, lists map[string][]string) (map[string]bool, map[string]bool) {
+	blocklist := map[string]bool{}
+	if stringsEqualFold(rules["enable_blacklist"], "true") {
+		blocklist = toLowerSet(lists["blocklist"])
+	}
+	ignoredDirs := map[string]bool{}
+	if stringsEqualFold(rules["enable_ignored_dirs"], "true") {
+		ignoredDirs = toLowerSet(lists["ignored_dirs"])
+	}
+	return blocklist, ignoredDirs
 }
 
 func sourcePriority(t string) int {

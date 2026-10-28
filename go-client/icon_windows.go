@@ -5,16 +5,21 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
 
 	ole "github.com/go-ole/go-ole"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -23,6 +28,7 @@ var (
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 
 	procSHGetFileInfo      = shell32.NewProc("SHGetFileInfoW")
+	procSHParseDisplayName = shell32.NewProc("SHParseDisplayName")
 	procDestroyIcon        = user32.NewProc("DestroyIcon")
 	procGetIconInfo        = user32.NewProc("GetIconInfo")
 	procCreateIcon         = user32.NewProc("CreateIcon")
@@ -76,15 +82,19 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 	}
 	cacheKey := target
 	if v, ok := iconCache.Load(cacheKey); ok {
-		if s, _ := v.(string); s != "" {
-			return s
-		}
+		s, _ := v.(string)
+		return s
 	}
 
 	var dataURL string
 	if sourceType == "uwp" && !looksLikeFilesystemPath(target) {
 		// 真 UWP：通过 IShellItemImageFactory 提取。
 		dataURL = uwpIconToBase64(target)
+		if dataURL == "" {
+			// 部分 AppsFolder 条目是传统桌面程序注册项，无法解析为 PIDL；
+			// 通过 App Paths 注册表项找到真实 exe 后继续使用原生图标提取。
+			dataURL = registeredAppIconToBase64(target)
+		}
 	}
 	if dataURL == "" {
 		// exe / lnk：通过 SHGetFileInfo 提取。
@@ -289,6 +299,12 @@ func resizeNearest(src *image.RGBA, sw, sh, dw, dh int) *image.RGBA {
 // 对应 Python _icon_from_shell_app_id。
 func uwpIconToBase64(appID string) string {
 	parseName := "shell:AppsFolder\\" + appID
+	if dataURL := packageIconToBase64(appID); dataURL != "" {
+		return dataURL
+	}
+	if dataURL := shellNamespaceIconToBase64(parseName); dataURL != "" {
+		return dataURL
+	}
 
 	ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
 	defer ole.CoUninitialize()
@@ -305,29 +321,29 @@ func uwpIconToBase64(appID string) string {
 	factoryIID := syscall.GUID{Data1: 0xbcc18b79, Data2: 0xba16, Data3: 0x442f, Data4: [8]byte{0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x04, 0x63, 0x3b}}
 
 	procSHCreateItemFromParsingName := shell32.NewProc("SHCreateItemFromParsingName")
-	var shellItem uintptr
+	var shellItem unsafe.Pointer
 	hr, _, _ := procSHCreateItemFromParsingName.Call(
 		uintptr(unsafe.Pointer(pName)),
 		0,
 		uintptr(unsafe.Pointer(&shellItemIID)),
 		uintptr(unsafe.Pointer(&shellItem)),
 	)
-	if hr != 0 || shellItem == 0 {
+	if hr != 0 || shellItem == nil {
 		return ""
 	}
 	defer iunknownRelease(shellItem)
 
 	// QueryInterface 拿 IShellItemImageFactory —— 直接通过 IUnknown vtable[0] 调用，
 	// 因为 go-ole 的 QueryInterface 强制返回 *IDispatch，不适合非自动化接口。
-	var factory uintptr
+	var factory unsafe.Pointer
 	qiAddr := iunknownVtable(shellItem, 0) // QueryInterface = vtable[0]
 	hr, _, _ = syscall.Syscall6(qiAddr, 4,
-		shellItem,
+		uintptr(shellItem),
 		uintptr(unsafe.Pointer(&factoryIID)),
 		uintptr(unsafe.Pointer(&factory)),
 		0, 0, 0,
 	)
-	if hr != 0 || factory == 0 {
+	if hr != 0 || factory == nil {
 		return ""
 	}
 	defer iunknownRelease(factory)
@@ -340,7 +356,7 @@ func uwpIconToBase64(appID string) string {
 	type sizeT struct{ CX, CY int32 }
 	sz := sizeT{CX: 48, CY: 48}
 	hr, _, _ = syscall.Syscall6(getImageAddr, 4,
-		factory,
+		uintptr(factory),
 		uintptr(unsafe.Pointer(&sz)),
 		uintptr(siigbf),
 		uintptr(unsafe.Pointer(&hbitmap)),
@@ -358,19 +374,275 @@ func uwpIconToBase64(appID string) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
 }
 
+// shellNamespaceIconToBase64 用 Shell PIDL 提取 AppsFolder 项的图标。
+// UWP/AUMID 项通常不支持直接通过 SHCreateItemFromParsingName 请求
+// IShellItem，因此先解析为 PIDL，再交给 SHGetFileInfoW。
+func shellNamespaceIconToBase64(parseName string) string {
+	pName, err := windows.UTF16PtrFromString(parseName)
+	if err != nil {
+		return ""
+	}
+	var pidl uintptr
+	var attributes uint32
+	hr, _, _ := procSHParseDisplayName.Call(
+		uintptr(unsafe.Pointer(pName)),
+		0,
+		uintptr(unsafe.Pointer(&pidl)),
+		0,
+		uintptr(unsafe.Pointer(&attributes)),
+	)
+	if hr != 0 || pidl == 0 {
+		return ""
+	}
+	defer ole.CoTaskMemFree(pidl)
+
+	var fi shfileinfo
+	const shgfiPIDL = 0x000000008
+	ret, _, _ := procSHGetFileInfo.Call(
+		pidl,
+		0,
+		uintptr(unsafe.Pointer(&fi)),
+		unsafe.Sizeof(fi),
+		shellGetIcon|shgfiPIDL,
+	)
+	if ret == 0 || fi.hIcon == 0 {
+		return ""
+	}
+	defer procDestroyIcon.Call(fi.hIcon)
+	pngBytes, err := hiconToPNG(fi.hIcon, 32)
+	if err != nil {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+}
+
+// packageIconToBase64 从当前用户的 AppModel 包注册信息和 AppxManifest
+// 读取应用清单中的方形图标。它覆盖了不能被 SHParseDisplayName 直接
+// 解析的 Microsoft Store 应用。
+func packageIconToBase64(appID string) string {
+	packageKey, packageID, root := findPackageRoot(appID)
+	if packageKey == 0 || packageID == "" || root == "" {
+		return ""
+	}
+	defer packageKey.Close()
+
+	manifestPath := filepath.Join(root, "AppxManifest.xml")
+	manifest, err := os.Open(manifestPath)
+	if err != nil {
+		return ""
+	}
+	defer manifest.Close()
+
+	wantedApp := ""
+	if marker := strings.IndexByte(appID, '!'); marker >= 0 {
+		wantedApp = appID[marker+1:]
+	}
+	logos := manifestLogos(manifest, wantedApp)
+	for _, logo := range logos {
+		if dataURL := readPackageLogo(root, logo); dataURL != "" {
+			return dataURL
+		}
+	}
+	return ""
+}
+
+func findPackageRoot(appID string) (registry.Key, string, string) {
+	base := appID
+	if marker := strings.IndexByte(base, '!'); marker >= 0 {
+		base = base[:marker]
+	}
+	base = strings.ToLower(strings.TrimSpace(base))
+	if base == "" {
+		return 0, "", ""
+	}
+
+	const packagePath = `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
+	rootKey, err := registry.OpenKey(registry.CURRENT_USER, packagePath, registry.READ)
+	if err != nil {
+		return 0, "", ""
+	}
+	defer rootKey.Close()
+	names, err := rootKey.ReadSubKeyNames(-1)
+	if err != nil {
+		return 0, "", ""
+	}
+	for _, name := range names {
+		packageIDName := strings.ToLower(name)
+		if !packageMatchesAppID(packageIDName, base) {
+			continue
+		}
+		key, err := registry.OpenKey(rootKey, name, registry.READ)
+		if err != nil {
+			continue
+		}
+		packageID, _, _ := key.GetStringValue("PackageID")
+		root, _, _ := key.GetStringValue("PackageRootFolder")
+		if root == "" {
+			root = filepath.Join(os.Getenv("ProgramFiles"), "WindowsApps", name)
+		}
+		if packageID != "" && root != "" {
+			return key, packageID, root
+		}
+		key.Close()
+	}
+	return 0, "", ""
+}
+
+func packageMatchesAppID(packageID, appBase string) bool {
+	if strings.HasPrefix(packageID, appBase+"_") {
+		return true
+	}
+	// AUMIDs use PackageName_PublisherId while package registry keys use
+	// PackageName_Version_Architecture_ResourceId__PublisherId.
+	marker := strings.LastIndexByte(appBase, '_')
+	if marker <= 0 || marker == len(appBase)-1 {
+		return false
+	}
+	packageName := appBase[:marker]
+	publisherID := appBase[marker+1:]
+	return strings.HasPrefix(packageID, packageName+"_") &&
+		strings.HasSuffix(packageID, "__"+publisherID)
+}
+
+type manifestLogo struct {
+	Path  string
+	AppID string
+}
+
+// manifestLogos keeps XML parsing namespace-agnostic because Appx manifests
+// mix default, uap and desktop namespaces across package versions.
+func manifestLogos(file *os.File, wantedApp string) []string {
+	decoder := xml.NewDecoder(file)
+	currentApp := ""
+	logos := []string{}
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			if element.Name.Local == "Application" {
+				currentApp = xmlAttribute(element.Attr, "Id")
+			}
+			if element.Name.Local != "VisualElements" {
+				continue
+			}
+			path := xmlAttribute(element.Attr, "Square44x44Logo")
+			if path == "" {
+				path = xmlAttribute(element.Attr, "Square150x150Logo")
+			}
+			if path == "" {
+				path = xmlAttribute(element.Attr, "Logo")
+			}
+			if path != "" && (wantedApp == "" || strings.EqualFold(currentApp, wantedApp)) {
+				logos = append(logos, path)
+			}
+		}
+	}
+	return logos
+}
+
+func xmlAttribute(attributes []xml.Attr, name string) string {
+	for _, attribute := range attributes {
+		if attribute.Name.Local == name {
+			return strings.TrimSpace(attribute.Value)
+		}
+	}
+	return ""
+}
+
+func readPackageLogo(root, logo string) string {
+	logo = filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(logo), `\`, "/"))
+	logo = filepath.Clean(logo)
+	if logo == "." || filepath.IsAbs(logo) || strings.HasPrefix(logo, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	path := filepath.Join(root, logo)
+	candidates := []string{path, filepath.Join(root, "images", logo), filepath.Join(root, "Assets", logo)}
+	ext := filepath.Ext(path)
+	for _, candidate := range append([]string(nil), candidates...) {
+		if ext != "" {
+			matches, _ := filepath.Glob(strings.TrimSuffix(candidate, ext) + "*" + ext)
+			candidates = append(candidates, matches...)
+			// filepath.Glob is case-sensitive on some Windows Go runtimes,
+			// while Appx manifest resource names are case-insensitive.
+			if entries, err := os.ReadDir(filepath.Dir(candidate)); err == nil {
+				prefix := strings.ToLower(strings.TrimSuffix(filepath.Base(candidate), ext))
+				for _, entry := range entries {
+					name := entry.Name()
+					if !entry.IsDir() && strings.HasPrefix(strings.ToLower(strings.TrimSuffix(name, ext)), prefix) && strings.EqualFold(filepath.Ext(name), ext) {
+						candidates = append(candidates, filepath.Join(filepath.Dir(candidate), name))
+					}
+				}
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if strings.EqualFold(filepath.Ext(candidate), ".png") {
+			if content, err := os.ReadFile(candidate); err == nil && len(content) > 8 {
+				return "data:image/png;base64," + base64.StdEncoding.EncodeToString(content)
+			}
+		}
+	}
+	return ""
+}
+
+func registeredAppIconToBase64(appID string) string {
+	base := strings.TrimSuffix(strings.TrimSpace(appID), filepath.Ext(appID))
+	base = strings.ToLower(base)
+	known := map[string]string{"chrome": "chrome.exe", "msedge": "msedge.exe"}
+	candidates := []string{base + ".exe"}
+	if name, ok := known[base]; ok {
+		candidates = append([]string{name}, candidates...)
+	}
+	const appPaths = `Software\Microsoft\Windows\CurrentVersion\App Paths`
+	for _, hive := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		root, err := registry.OpenKey(hive, appPaths, registry.READ)
+		if err != nil {
+			continue
+		}
+		subkeys, _ := root.ReadSubKeyNames(-1)
+		for _, subkey := range subkeys {
+			match := false
+			for _, candidate := range candidates {
+				if strings.EqualFold(subkey, candidate) {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			key, err := registry.OpenKey(root, subkey, registry.READ)
+			if err != nil {
+				continue
+			}
+			executable, _, _ := key.GetStringValue("")
+			key.Close()
+			if icon := fileIconToBase64(executable); icon != "" {
+				root.Close()
+				return icon
+			}
+		}
+		root.Close()
+	}
+	return ""
+}
+
 // iunknownVtable 取 COM 对象 vtable 中第 index 个方法地址。
 // COM 对象首字段是指向 vtable 的指针，vtable 前 3 项是 IUnknown 方法。
-// 用 uintptr 数组指针模式读取，符合 go vet 对 unsafe 的检查规则。
-func iunknownVtable(comObj uintptr, index int) uintptr {
-	// comObj 首字段 -> vtable 指针。
-	vtablePtr := *(**[1 << 16]uintptr)(unsafe.Pointer(comObj))
-	return vtablePtr[index]
+// 指针全程以 unsafe.Pointer 保存，只在真正调用 syscall 时才转 uintptr，
+// 避免 uintptr→unsafe.Pointer 的反向转换（go vet unsafeptr 会判为误用）。
+func iunknownVtable(comObj unsafe.Pointer, index int) uintptr {
+	vtable := *(*unsafe.Pointer)(comObj)
+	return *(*uintptr)(unsafe.Add(vtable, uintptr(index)*unsafe.Sizeof(uintptr(0))))
 }
 
 // iunknownRelease 调用 IUnknown::Release（vtable[2]）。
-func iunknownRelease(comObj uintptr) {
+func iunknownRelease(comObj unsafe.Pointer) {
 	releaseAddr := iunknownVtable(comObj, 2)
-	syscall.Syscall(releaseAddr, 1, comObj, 0, 0)
+	syscall.Syscall(releaseAddr, 1, uintptr(comObj), 0, 0)
 }
 
 // hbitmapToPNG 将 HBITMAP（32位 BGRA）转为 PNG。
