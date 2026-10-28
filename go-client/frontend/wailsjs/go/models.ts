@@ -279,6 +279,7 @@ export namespace main {
 	    sourceType: string;
 	    category: string;
 	    runCount: number;
+	    pinned: boolean;
 	    addedAt: string;
 	
 	    static createFrom(source: any = {}) {
@@ -295,6 +296,7 @@ export namespace main {
 	        this.sourceType = source["sourceType"];
 	        this.category = source["category"];
 	        this.runCount = source["runCount"];
+	        this.pinned = source["pinned"];
 	        this.addedAt = source["addedAt"];
 	    }
 	}
