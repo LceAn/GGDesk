@@ -140,6 +140,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .launcher-result:active { transform: scale(.94); }
 .launcher-result:focus-visible { z-index: 21; outline: 2px solid var(--accent); outline-offset: 1px; }
 .launcher-name { max-width: 100%; overflow: hidden; color: var(--text); font-size: 12px; line-height: 1.4; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.launcher-name mark { padding: 0 1px; border-radius: 3px; background: rgba(26, 115, 232, .18); color: var(--text-strong); }
+:root[data-theme="dark"] .launcher-name mark { background: rgba(138, 180, 248, .3); }
 .launcher-pin { position: absolute; top: 5px; right: 5px; z-index: 2; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 4px rgba(20, 30, 45, .28); color: #fff; }
 .launcher-pin svg { width: 9px; height: 9px; stroke-width: 2.6; }
 :root[data-theme="dark"] .launcher-pin { color: #0d1b2a; }

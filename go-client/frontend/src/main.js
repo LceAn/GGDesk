@@ -407,7 +407,7 @@ function shortcutRow(item, index) {
     <article class="launcher-result ${state.searchOpen && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.searchOpen && index === state.activeIndex}" tabindex="0">
       ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
       ${appIcon(item.name, item.category, icon, item.id)}
-      <span class="launcher-name">${esc(item.name)}</span>
+      <span class="launcher-name">${state.query ? highlight(item.name, state.query) : esc(item.name)}</span>
     </article>
   `;
 }
@@ -879,11 +879,7 @@ async function setView(view) {
 
 async function handleChange(event) {
   const target = event.target;
-  if (target.id === "categoryFilter") {
-    state.selectedCategory = target.value;
-    await loadShortcuts();
-    render();
-  } else if (target.id === "sortBy" || target.id === "settingSort") {
+  if (target.id === "sortBy" || target.id === "settingSort") {
     state.sortBy = target.value;
     state.activeIndex = 0;
     await persistSetting("launcher_sort_by", target.value);
@@ -1798,10 +1794,6 @@ function scanPathLabel(item) {
 
 function options(values, selected) {
   return (values || []).map((value) => `<option ${value === selected ? "selected" : ""}>${esc(value)}</option>`).join("");
-}
-
-function empty(text) {
-  return `<div class="empty">${esc(text)}</div>`;
 }
 
 function initials(name) {
