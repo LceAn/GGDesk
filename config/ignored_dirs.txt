@@ -3,23 +3,23 @@ $RECYCLE.BIN
 .idea
 .svn
 .vscode
-Common7
-MSBuild
-Microsoft Visual Studio
-ProgramData
-System Volume Information
-Windows
 __pycache__
 cache
+Common7
 env
 jbr
 jre
 logs
+Microsoft Visual Studio
+MSBuild
 node_modules
 obj
 packages
+ProgramData
 properties
 runtimes
+System Volume Information
 temp
 tmp
 venv
+Windows
