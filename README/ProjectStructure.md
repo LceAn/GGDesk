@@ -1,52 +1,77 @@
 
 ```text
 GGDesk/
-├── main.py                         # 🚀 程序启动入口 (Entry Point)
-├── scanner_styles.py               # 🎨 UI 样式表定义 (QSS Theme Definitions)
-│
-├── config.ini                      # [自动生成] 用户配置文件 (User Configuration)
-├── blocklist.txt                   # [自动生成] 文件名黑名单 (Filename Blacklist)
-├── ignored_dirs.txt                # [自动生成] 目录黑洞列表 (Ignored Directories)
-│
-├── scanner_backend/                # 🧱 后端核心包 (Core Logic Package)
-│   ├── __init__.py                 # 接口封装 (Facade): 对外暴露统一调用接口
-│   ├── const.py                    # 常量定义: 默认配置、文件名常量
-│   ├── core_discovery.py           # 核心算法: 递归扫描、分词评分 (Smart Rank)、去重逻辑
-│   ├── manager_config.py           # 配置管理: INI 文件的读取与写入
-│   ├── manager_rules.py            # 规则管理: TXT 规则文件的加载与保存
-│   └── utils_system.py             # 系统工具: Windows API 调用 (快捷方式创建、UWP支持)
-│
-└── ui/                             # 🖥️ 前端界面包 (UI Package)
-    ├── __init__.py                 # 包标识
-    ├── main_window.py              # 主窗口: 侧边栏布局、页面堆栈调度、关于弹窗
-    ├── page_scan.py                # [核心页面] 扫描程序: 多源扫描控制、结果列表、详情修改弹窗
-    ├── page_rules.py               # [管理页面] 规则管理: 过滤策略、文件类型开关、黑名单编辑器
-    ├── page_output.py              # [管理页面] 生成路径: 输出目录选择、现有快捷方式预览
-    └── page_settings.py            # [设置页面] 系统设置: 主题切换、运行日志显示
+├── GGDeskGo.exe                    # 🚀 发布产物（桌面快捷方式指向这里）
+├── go-client/                      # 现行实现：Go + Wails v2
+│   ├── main.go                     # 入口：无边框窗口 + Acrylic 玻璃 + //go:embed 前端产物
+│   ├── app.go                      # 绑定层：建表迁移、分类、扫描编排、启动
+│   ├── discovery.go                # smart rank 评分算法 + 垃圾路径判定
+│   ├── com_windows.go              # WScript.Shell 解析 .lnk、shell:AppsFolder 枚举 UWP
+│   ├── icon_windows.go             # SHGetFileInfo → HICON → PNG base64（含 UWP 图标回退链）
+│   ├── category.go                 # 关键词累计打分，给出分类建议
+│   ├── dedup.go                    # 精确分组 + Levenshtein 模糊相似
+│   ├── output.go                   # PowerShell 生成 .lnk、输出目录预览
+│   ├── data_admin.go               # 备份 / 重置数据库
+│   ├── config.go                   # config.ini + 四个规则列表的读写
+│   ├── paths.go                    # 项目根定位（cwd 与 exe 目录向上查找）
+│   ├── launch_admin_*.go           # ShellExecuteW runas 提权启动
+│   └── frontend/                   # 原生 JS 单页应用（无框架）
+│       ├── src/main.js             # 视图层：启动页 + 设置中心 7 个标签页
+│       ├── src/style.css           # 玻璃拟态主题变量与布局
+│       ├── src/app.css             # 基础重置
+│       ├── wailsjs/                # 自动生成的绑定，勿手改
+│       └── dist/                   # Vite 产物，被 main.go 嵌入二进制
+├── legacy/                         # 🗄️ PySide6 旧版（Beta 1–10.0），仅作迁移参考
+├── config/                         # 运行时配置：config.ini + 四个规则列表
+└── data/                           # 本地状态：user_data.db（不入库）
 ```
 
 -----
 
 ### 🧩 模块职责说明
 
-#### **Backend (`scanner_backend/`)**
+#### **后端 (`go-client/`)**
 
-后端模块不包含任何 UI 代码，专注于数据处理和系统交互，便于未来移植或测试。
+后端不包含任何 UI 代码。`App` 结构体是唯一对前端暴露的入口，Wails 会为它的公开方法自动生成 `frontend/wailsjs/` 绑定。
 
-| 文件名 | 职责描述 |
+| 文件 | 职责描述 |
 | :--- | :--- |
-| **`core_discovery.py`** | **大脑**。包含 `discover_programs`（扫描主逻辑）和 `smart_rank_executables`（智能评分算法）。负责从文件系统中提取数据并清洗。 |
-| **`utils_system.py`** | **手脚**。负责底层操作，如创建 `.lnk` 快捷方式、解析 UWP `shell:AppsFolder`、调用资源管理器打开文件夹。 |
-| **`manager_config.py`** | **记忆**。负责 `config.ini` 的序列化与反序列化，确保用户设置（如窗口大小、上次路径）持久化。 |
-| **`manager_rules.py`** | **守卫**。负责读取和保存 `blocklist.txt` (黑名单) 和 `ignored_dirs.txt` (黑洞目录)。 |
+| **`app.go`** | **中枢**。SQLite 连接（单连接 + WAL + busy_timeout）、建表与列迁移、分类增删改、扫描编排（开始菜单 / UWP / 自定义目录三源）、启动与提权。 |
+| **`discovery.go`** | **大脑**。`smartRankExecutables` 对同目录多个 exe 打分（分词 +150/+80、清洁名 +100/+50、launcher +20、64 位 +10、深度 −15/层、负面词 −100），`isJunkPath` 识别组件目录与哈希乱码目录。 |
+| **`com_windows.go`** | **手脚**。通过 COM 调 `WScript.Shell` 批量解析 `.lnk` 的真实目标，通过 `Shell.Application` 枚举 `shell:AppsFolder` 拿到 UWP 应用。 |
+| **`icon_windows.go`** | **眼睛**。`SHGetFileInfoW` 取 HICON → `GetDIBits` 读像素 → PNG base64；UWP 走 `IShellItemImageFactory` / `AppxManifest` 多条回退链。进程内缓存，命中即 O(1)。 |
+| **`category.go`** | **分类器**。按关键词累计打分（含空格的多词关键词 ×2），取最高分作为建议分类。 |
+| **`dedup.go`** | **清洁工**。先按目标路径 / 名称做精确分组，再对剩余项做 Levenshtein 相似度聚类，每组按来源与热度标记保留项。 |
+| **`output.go`** | **出口**。用 PowerShell 的 `WScript.Shell` 写 `.lnk`（UWP 项写成 `explorer.exe shell:AppsFolder\...`），并预览输出目录已有快捷方式。 |
+| **`config.go`** | **记忆**。INI 与四个 `.txt` 列表的读写，缺省值合并，列表做大小写无关去重与稳定排序。 |
+| **`paths.go`** | **定位**。从 cwd / exe 目录向上 12 层寻找 `data/user_data.db` 或 `config/config.ini`，找不到才回落到 `%LOCALAPPDATA%\GGDesk`。 |
 
-#### **Frontend (`ui/`)**
+#### **前端 (`go-client/frontend/`)**
 
-前端模块负责界面渲染和用户交互，通过 `ScanWorker` 线程调用后端，防止界面卡死。
+单个 `main.js` 承载全部视图，用事件委托 + 局部重绘，没有框架和虚拟 DOM。
 
-| 文件名 | 职责描述 |
+| 模块 | 职责描述 |
 | :--- | :--- |
-| **`main_window.py`** | **骨架**。构建 Sidebar + StackedWidget 的主布局，处理全局信号（如状态栏更新、路径同步）。 |
-| **`page_scan.py`** | **交互核心**。包含扫描线程 (`QThread`)、结果展示树 (`QTreeWidget`) 和详情修改弹窗 (`RefineWindow`)。 |
-| **`page_rules.py`** | **控制台**。提供可视化的规则配置界面，支持文件类型勾选、大小阈值设定和规则列表编辑。 |
-| **`page_output.py`** | **预览器**。管理生成的快捷方式存放位置，并实时预览该目录下已存在的文件。 |
+| **启动页 (`quickView`)** | 分类胶囊 + 排序 + 搜索框 + 图标网格；右键菜单（启动 / 提权 / 定位 / 复制路径 / 移动分类 / 重命名 / 移除）；键盘导航（`/` 或 `Ctrl+K` 搜索、方向键、回车启动）。 |
+| **设置中心 (`settingsHub`)** | 左侧子导航 + 右侧内容，7 个标签页：快捷页、扫描程序、生成路径、清理去重、扫描规则、数据管理、关于。 |
+| **图标懒加载** | `IntersectionObserver` 观察可视区，按 4 个一批调用 `GetIconBase64`，失败项写空串避免重复请求。 |
+| **对话框 / Toast** | 统一的玻璃拟态确认框（支持 Esc / 回车），Toast 区分成功与错误配色。 |
+
+-----
+
+### 🔁 构建链路
+
+```text
+src/main.js + style.css
+        │  vite build
+        ▼
+frontend/dist/            ← 必须重新构建
+        │  //go:embed all:frontend/dist
+        ▼
+go-client/build/bin/go-client.exe
+        │  复制到三处
+        ▼
+GGDeskGo.exe / go-client/GGDeskGo.exe / build/bin/go-client.exe
+```
+
+改前端后只跑 `vite build` 不会影响已编译的 exe——必须再跑一次 `wails build`，否则运行的还是旧 bundle。

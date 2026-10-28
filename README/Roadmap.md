@@ -1,6 +1,28 @@
 
 ### 📅 GGDesk Development Roadmap (Revised for Beta 5+)
 
+> **说明**：本文件下方保留的是 Python/PySide6 时期（Beta 5+）的原始规划，作为历史对照。
+> 当前实现已迁移到 Go + Wails v2，实际进度见下表。
+
+#### ⚙️ Go / Wails 版现状（2026-10）
+
+| 规划项 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| Framework | ✅ 已完成 | Go + Wails v2，无边框窗口 + Acrylic 玻璃，前端为无框架原生 JS |
+| Smart Scan | ✅ 已完成 | 开始菜单 / 应用商店 / 自定义目录三源，`smart_root` 每目录评分选主程序 |
+| Rule Engine | ✅ 已完成 | 六个开关全部接入扫描逻辑：黑名单、忽略目录、大小、去重、低质量路径、编程运行时 |
+| Quick Launch | ✅ 已完成 | 图标网格、搜索、分类、排序、右键菜单、键盘导航 |
+| Launch Mgmt | 🟡 部分完成 | 分类增删改与归类已完成；`is_pinned` 字段已建但未使用，无置顶 / 常用分组 |
+| Tiered DB | 🟡 部分完成 | `user_data.db` 已用；`cache.db` 未启用，图标缓存目前只在进程内存 |
+| Data Care | 🟡 部分完成 | 备份与重置已完成；缓存清理未做 |
+| Shadow Archive | ⬜ 未开始 | 生成快捷方式时同步归档副本 |
+| Hotkeys | ⬜ 未开始 | 全局快捷键呼出 / 隐藏主窗口 |
+| Visual Badges | ⬜ 未开始 | 来源角标（Steam / UWP / 本地） |
+| Usage Analytics | ⬜ 未开始 | `run_count` 已记录，但没有热度排行视图 |
+| Update Check | ⬜ 未开始 | 版本检测与更新公告 |
+| Long-task Progress | ⬜ 未开始 | 扫描为单次同步调用，无流式进度（Python 版的 generator 未迁移） |
+| AI Core / Auto-Category | 🟡 降级实现 | 当前是本地关键词累计打分，未接 LLM |
+
 #### 🟢 Phase 1: Foundation (基础架构与扫描) - [Released]
 *已完成的核心功能模块。*
 
