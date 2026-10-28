@@ -50,8 +50,16 @@ export function GetSettingsBundle() {
   return window['go']['main']['App']['GetSettingsBundle']();
 }
 
+export function GetShortcutTarget(arg1) {
+  return window['go']['main']['App']['GetShortcutTarget'](arg1);
+}
+
 export function LaunchShortcut(arg1) {
   return window['go']['main']['App']['LaunchShortcut'](arg1);
+}
+
+export function LaunchShortcutAsAdmin(arg1) {
+  return window['go']['main']['App']['LaunchShortcutAsAdmin'](arg1);
 }
 
 export function ListShortcuts(arg1) {
@@ -100,4 +108,8 @@ export function ScanPrograms(arg1) {
 
 export function UpdateShortcutCategory(arg1, arg2) {
   return window['go']['main']['App']['UpdateShortcutCategory'](arg1, arg2);
+}
+
+export function UpdateShortcutName(arg1, arg2) {
+  return window['go']['main']['App']['UpdateShortcutName'](arg1, arg2);
 }
