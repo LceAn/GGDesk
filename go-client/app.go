@@ -32,6 +32,9 @@ type App struct {
 
 	// scanCancelled 由前端「停止扫描」置位，扫描循环在每个目录/文件处检查。
 	scanCancelled atomic.Bool
+
+	// hotkey 管理全局热键；在 startup 里按配置注册。
+	hotkey *hotkeyService
 }
 
 // scanEventName 是扫描进度事件的名称，前端 EventsOn 订阅同名事件。
@@ -100,7 +103,7 @@ type ScanResult struct {
 }
 
 func NewApp() *App {
-	return &App{}
+	return &App{hotkey: &hotkeyService{}}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -109,6 +112,22 @@ func (a *App) startup(ctx context.Context) {
 		fmt.Println("database startup:", err)
 		return
 	}
+	if a.hotkey != nil {
+		a.hotkey.start(ctx, a.hotkeySetting())
+	}
+}
+
+// hotkeySetting 读取配置里的全局热键；配置读不到时退回默认值。
+func (a *App) hotkeySetting() string {
+	bundle, err := a.GetSettingsBundle()
+	if err != nil {
+		return defaultSettings["hotkey"]
+	}
+	value := strings.TrimSpace(bundle.Settings["hotkey"])
+	if value == "" {
+		return defaultSettings["hotkey"]
+	}
+	return value
 }
 
 // LogFrontend 供前端把日志/错误传到后端 stderr（无 devtools 时的调试通道）。

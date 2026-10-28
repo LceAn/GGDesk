@@ -25,6 +25,7 @@ var defaultSettings = map[string]string{
 	"launcher_show_badges": "true",
 	"launcher_sort_by":     "name",
 	"sidebar_collapsed":    "false",
+	"hotkey":               "Ctrl+Alt+G",
 }
 
 var defaultRules = map[string]string{
@@ -99,8 +100,9 @@ func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 	if err := os.MkdirAll(configDir(), 0755); err != nil {
 		return err
 	}
+	settings := mergeDefaults(bundle.Settings, defaultSettings)
 	ini := map[string]map[string]string{
-		"Settings": mergeDefaults(bundle.Settings, defaultSettings),
+		"Settings": settings,
 		"Rules":    mergeDefaults(bundle.Rules, defaultRules),
 	}
 	if err := saveINI(configFilePath(), ini); err != nil {
@@ -112,6 +114,12 @@ func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 			values = defaultLists[key]
 		}
 		if err := saveListFile(filepath.Join(configDir(), file), values); err != nil {
+			return err
+		}
+	}
+	// 热键放在最后应用：其余设置先落盘，热键冲突时只回滚热键本身。
+	if a.hotkey != nil {
+		if err := a.hotkey.set(settings["hotkey"]); err != nil {
 			return err
 		}
 	}

@@ -451,6 +451,10 @@ function shortcutSettingsView() {
               <option value="dark" ${state.theme === "dark" ? "selected" : ""}>深色玻璃</option>
             </select>
           </label>
+          <label>全局热键
+            <input id="settingHotkey" value="${esc(state.settings?.settings?.hotkey || "Ctrl+Alt+G")}" placeholder="Ctrl+Alt+G" autocomplete="off" spellcheck="false">
+            <small class="field-hint">在任何程序里按下即可唤出 GGDesk。格式如 Ctrl+Alt+G、Ctrl+Shift+F1，改完回车生效。</small>
+          </label>
         </div>
       </div>
       <div class="panel">
@@ -885,6 +889,8 @@ async function handleChange(event) {
     await persistSetting("launcher_sort_by", target.value);
     await loadShortcuts();
     render();
+  } else if (target.id === "settingHotkey") {
+    await saveHotkey(target);
   } else if (target.dataset.scanIndex !== undefined) {
     const item = state.scanResults[Number(target.dataset.scanIndex)];
     if (item) item.selected = target.checked;
@@ -1048,6 +1054,12 @@ async function handleKeyDown(event) {
   if (event.key === "Escape" && menu && !menu.hidden) {
     event.preventDefault();
     closeShortcutMenu();
+    return;
+  }
+  // 热键输入框在设置页，回车即提交（blur 触发 change），不必等鼠标移开。
+  if (event.key === "Enter" && event.target?.id === "settingHotkey") {
+    event.preventDefault();
+    event.target.blur();
     return;
   }
   if (state.view !== "quick") return;
@@ -1571,6 +1583,20 @@ async function persistSetting(key, value) {
   bundle.settings[key] = value;
   await SaveSettingsBundle(bundle);
   state.settings = bundle;
+}
+
+// 热键由后端注册，冲突时后端会抛错，这里回滚输入框并提示。
+async function saveHotkey(input) {
+  const value = String(input.value || "").trim();
+  const previous = state.settings?.settings?.hotkey || "";
+  if (value === previous) return;
+  try {
+    await persistSetting("hotkey", value);
+    showToast(`全局热键已设为 ${value}`);
+  } catch (error) {
+    input.value = previous;
+    showToast(readableError(error), "error");
+  }
 }
 
 function table(headers, rows) {
