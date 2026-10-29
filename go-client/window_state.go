@@ -59,9 +59,39 @@ func (a *App) restoreWindowGeometry() {
 		if !intersects {
 			return
 		}
+		// 有交集还不够：分辨率变小或窗口被拖出边缘时，底部/右侧可能落到屏幕外，
+		// 这里把窗口整体夹回虚拟桌面内。
+		width, height, x, y = clampToVirtualScreen(width, height, x, y, vx, vy, vw, vh)
 	}
 	wailsruntime.WindowSetSize(a.ctx, width, height)
 	wailsruntime.WindowSetPosition(a.ctx, x, y)
+}
+
+// clampToVirtualScreen 保证窗口完整落在虚拟桌面矩形内。
+// 窗口比屏幕还大时先缩到屏幕尺寸，再对齐左上角。
+func clampToVirtualScreen(width, height, x, y, vx, vy, vw, vh int) (int, int, int, int) {
+	if vw <= 0 || vh <= 0 {
+		return width, height, x, y
+	}
+	if width > vw {
+		width = vw
+	}
+	if height > vh {
+		height = vh
+	}
+	if x < vx {
+		x = vx
+	}
+	if y < vy {
+		y = vy
+	}
+	if x+width > vx+vw {
+		x = vx + vw - width
+	}
+	if y+height > vy+vh {
+		y = vy + vh - height
+	}
+	return width, height, x, y
 }
 
 // shutdown 在窗口关闭时把当前几何写回配置，只改这一项，不动规则和列表文件。
