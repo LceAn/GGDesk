@@ -566,10 +566,12 @@ function shortcutResultsMarkup() {
   const counting = (state.query || state.selectedCategory !== "全部")
     && state.shortcuts.length ? `<div class="results-count" role="status">${state.query ? `“${esc(state.query)}” · ` : ""}${state.selectedCategory === "全部" ? "" : `${esc(state.selectedCategory)} · `}${state.shortcuts.length} 个结果</div>` : "";
   const rows = state.shortcuts.map(shortcutRow);
-  // 置顶组和普通组之间放一条分隔，固定语义一目了然。
+  // 置顶组单独成段：组前标「已固定」，其余部分标「全部」。
+  // 之前把分隔插在置顶组之后，等于给普通应用打上了「已固定」的标签。
   const pinnedCount = state.shortcuts.filter((item) => item.pinned).length;
   if (pinnedCount && pinnedCount < state.shortcuts.length) {
-    rows.splice(pinnedCount, 0, `<div class="grid-separator"><span>已固定</span></div>`);
+    rows.splice(pinnedCount, 0, `<div class="grid-separator"><span>其他</span></div>`);
+    rows.unshift(`<div class="grid-separator"><span>已固定</span></div>`);
   }
   return counting + (rows.join("") || noResults());
 }
@@ -683,12 +685,11 @@ function shortcutTable(categories) {
     </tr>
   `).join("");
   const selectedCount = state.rowSelection.size;
-  const categoriesWithOptions = categories;
   return `
     <div class="batch-bar" ${visible.length ? "" : "hidden"}>
       <label class="checkline"><input type="checkbox" id="selectAllRows" ${visible.length && visible.every((item) => state.rowSelection.has(Number(item.id))) ? "checked" : ""}> <span>全选</span></label>
       <span class="batch-count">已选 ${selectedCount} 项</span>
-      <select id="batchCategory" ${selectedCount ? "" : "disabled"}><option value="">移动到分类…</option>${options(categorysWithOptions.slice(), "")}</select>
+      <select id="batchCategory" ${selectedCount ? "" : "disabled"}><option value="">移动到分类…</option>${options(categories, "")}</select>
       <button class="ghost compact" id="batchMove" ${selectedCount ? "" : "disabled"}><i data-lucide="folder-input"></i><span>应用移动</span></button>
       <button class="danger compact" id="batchDelete" ${selectedCount ? "" : "disabled"}><i data-lucide="trash-2"></i><span>批量移除</span></button>
     </div>
@@ -944,7 +945,6 @@ function dataView() {
         <button class="ghost" id="exportData"><i data-lucide="file-output"></i><span>导出数据</span></button>
         <button class="ghost" id="importData"><i data-lucide="folder-input"></i><span>导入数据</span></button>
         <button class="danger" id="resetData"><i data-lucide="trash-2"></i><span>重置数据库</span></button>
-        <button class="ghost" id="quitApp"><i data-lucide="x"></i><span>退出程序</span></button>
       </div>
     </section>
     ${brokenSection()}
@@ -966,7 +966,9 @@ function brokenSection() {
   return `
     <section class="panel data-panel">
       <div class="panel-heading"><span class="panel-icon"><i data-lucide="alert-triangle"></i></span><div><h2>失效条目</h2><p>${broken ? `检测完成：${broken.total} 项的目标文件已不存在。` : "目标文件被移动或卸载后，条目会启动失败。检测后可一键清理（可撤销）。"}</p></div>
-      ${broken && broken.total ? `<button class="danger compact" id="cleanBroken"><i data-lucide="trash-2"></i><span>清理 ${broken.total} 项</span></button>` : ""}
+      ${broken && broken.total
+        ? `<button class="danger compact" id="cleanBroken"><i data-lucide="trash-2"></i><span>清理 ${broken.total} 项</span></button>`
+        : broken ? "" : `<button class="ghost compact" id="checkBroken"><i data-lucide="scan-search"></i><span>开始检测</span></button>`}
     </div>
       ${broken && broken.total ? `<div class="backup-list" role="list">
         ${broken.items.map((item) => `
@@ -1019,6 +1021,9 @@ function aboutView() {
         <div class="about-item"><div class="about-key">数据规模</div><div class="about-val">${total} 个快捷方式 · ${Math.max(0, (state.overview?.categories?.length ?? 1) - 1)} 个分类</div></div>
         <div class="about-item"><div class="about-key">数据库</div><div class="about-val about-path">${esc(state.overview?.dbPath || "")}</div></div>
         <div class="about-item"><div class="about-key">配置文件</div><div class="about-val about-path">${esc(state.settings?.paths?.configFile || "")}</div></div>
+      </div>
+      <div class="button-row about-actions">
+        <button class="ghost" id="quitApp"><i data-lucide="power"></i><span>退出程序</span></button>
       </div>
     </section>
   `;
