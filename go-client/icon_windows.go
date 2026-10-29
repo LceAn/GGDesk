@@ -29,6 +29,7 @@ var (
 
 	procSHGetFileInfo      = shell32.NewProc("SHGetFileInfoW")
 	procSHParseDisplayName = shell32.NewProc("SHParseDisplayName")
+	procSHGetImageList     = shell32.NewProc("SHGetImageList")
 	procDestroyIcon        = user32.NewProc("DestroyIcon")
 	procGetIconInfo        = user32.NewProc("GetIconInfo")
 	procCreateIcon         = user32.NewProc("CreateIcon")
@@ -68,8 +69,25 @@ type iconinfo struct {
 // 进程级图标缓存：key = exePath/lnkPath，value = base64 PNG（或空串表示无图标）。
 var iconCache sync.Map
 
+// invalidateIconCacheEntries 清掉进程内与磁盘缓存里指定目标的图标。
+// 修改目标路径后旧图标必须作废，否则会显示上一个程序的图标。
+func (a *App) invalidateIconCache(targets []string) {
+	seen := map[string]bool{}
+	for _, target := range targets {
+		key := strings.TrimSpace(target)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		iconCache.Delete(iconCacheKey(key))
+		// 当前版本前缀 + 无前缀的历史键，一起清掉。
+		_, _ = a.db.Exec(`DELETE FROM icon_cache WHERE key = ? OR key = ?`, iconCacheKey(key), key)
+	}
+}
+
 // GetIconBase64 提取一个快捷方式的图标，返回 data:image/png;base64,... 字符串。
 // 前端用 <img src> 直接渲染。命中缓存时 O(1)。
+// 两级缓存：进程内 sync.Map + SQLite icon_cache 表，重启后无需重新提取。
 // 对应 Python icon_utils.shortcut_icon 的提取逻辑。
 func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 	// 选取主目标：优先 exe，其次 lnk。
@@ -80,10 +98,15 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 	if target == "" {
 		return ""
 	}
-	cacheKey := target
+	// key 带尺寸版本号：提取规格升级后旧缓存自然失效，由 VACUUM 清理孤儿行。
+	cacheKey := iconCacheKey(target)
 	if v, ok := iconCache.Load(cacheKey); ok {
 		s, _ := v.(string)
 		return s
+	}
+	if stored, ok := a.loadIconFromDisk(cacheKey); ok {
+		iconCache.Store(cacheKey, stored)
+		return stored
 	}
 
 	var dataURL string
@@ -104,28 +127,112 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 		// 兜底：用 lnk 文件自身的图标。
 		dataURL = fileIconToBase64(lnkPath)
 	}
-	if dataURL == "" {
-		// 标记无图标，避免反复尝试。
-		iconCache.Store(cacheKey, "")
-		return ""
-	}
+	// 空结果同样落缓存：目标文件已删除的条目不值得每次启动重试。
+	a.storeIconOnDisk(cacheKey, dataURL)
 	iconCache.Store(cacheKey, dataURL)
 	return dataURL
 }
 
-// fileIconToBase64 用 SHGetFileInfo 提取 exe/lnk 的图标转 base64 PNG。
+// iconCacheKey 图标缓存的键：版本前缀 + 目标路径。
+func iconCacheKey(target string) string {
+	return "48|" + target
+}
+
+// loadIconFromDisk 从 icon_cache 表读缓存；表可能尚不存在，失败按未命中处理。
+func (a *App) loadIconFromDisk(key string) (string, bool) {
+	if a.db == nil {
+		return "", false
+	}
+	var stored string
+	err := a.db.QueryRow(`SELECT data_url FROM icon_cache WHERE key = ?`, key).Scan(&stored)
+	if err != nil {
+		return "", false
+	}
+	return stored, true
+}
+
+// storeIconOnDisk 异步写盘，失败静默：缓存只是加速，不值得打断用户。
+func (a *App) storeIconOnDisk(key, dataURL string) {
+	if a.db == nil || key == "" {
+		return
+	}
+	go func() {
+		_, _ = a.db.Exec(`INSERT OR REPLACE INTO icon_cache (key, data_url) VALUES (?, ?)`, key, dataURL)
+	}()
+}
+
+// fileIconToBase64 提取 exe/lnk 图标转 base64 PNG；优先 48px 系统大图，失败退回 32px。
 func fileIconToBase64(path string) string {
-	hicon := extractHIcon(path)
+	hicon := extractHIconLarge(path)
+	if hicon == 0 {
+		hicon = extractHIcon(path)
+	}
 	if hicon == 0 {
 		return ""
 	}
 	defer procDestroyIcon.Call(hicon)
-	pngBytes, err := hiconToPNG(hicon, 32)
+	pngBytes, err := hiconToPNG(hicon, 48)
 	if err != nil {
 		lastSHGetFileError = "hiconToPNG: " + err.Error()
 		return ""
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+}
+
+// SHIL_EXTRALARGE = 2：系统 48px 图标列表。
+const (
+	shellImageListLarge = 2
+	shgfiSysIconIndex   = 0x000004000
+	ildTransparent      = 0x000000001
+)
+
+// IID_IImageList: 46eb5926-582e-4017-9fdf-e8998daa267c
+var iidImageList = syscall.GUID{
+	Data1: 0x46eb5926, Data2: 0x582e, Data3: 0x4017,
+	Data4: [8]byte{0x9f, 0xdf, 0xe8, 0x99, 0x8d, 0xaa, 0x26, 0x7c},
+}
+
+// extractHIconLarge 通过 SHGetImageList 拿 48px 图标；失败返回 0 由调用方回退。
+func extractHIconLarge(path string) uintptr {
+	// 先取系统图标索引，再从 48px ImageList 里取对应 HICON。
+	pPath, _ := windows.UTF16PtrFromString(path)
+	var fi shfileinfo
+	ret, _, _ := procSHGetFileInfo.Call(
+		uintptr(unsafe.Pointer(pPath)),
+		0,
+		uintptr(unsafe.Pointer(&fi)),
+		unsafe.Sizeof(fi),
+		uintptr(shgfiSysIconIndex),
+	)
+	if ret == 0 {
+		return 0
+	}
+
+	var imageList unsafe.Pointer
+	hr, _, _ := procSHGetImageList.Call(
+		uintptr(shellImageListLarge),
+		uintptr(unsafe.Pointer(&iidImageList)),
+		uintptr(unsafe.Pointer(&imageList)),
+	)
+	if hr != 0 || imageList == nil {
+		return 0
+	}
+	defer iunknownRelease(imageList)
+
+	// GetIcon(i, flags, *hicon) —— IImageList vtable 索引 8。
+	var hicon uintptr
+	getIconAddr := iunknownVtable(imageList, 8)
+	hr, _, _ = syscall.Syscall6(getIconAddr, 4,
+		uintptr(imageList),
+		uintptr(fi.iIcon),
+		uintptr(ildTransparent),
+		uintptr(unsafe.Pointer(&hicon)),
+		0, 0,
+	)
+	if hr != 0 {
+		return 0
+	}
+	return hicon
 }
 
 // extractHIcon 调 SHGetFileInfoW 获取大图标 HICON。
@@ -409,7 +516,7 @@ func shellNamespaceIconToBase64(parseName string) string {
 		return ""
 	}
 	defer procDestroyIcon.Call(fi.hIcon)
-	pngBytes, err := hiconToPNG(fi.hIcon, 32)
+	pngBytes, err := hiconToPNG(fi.hIcon, 48)
 	if err != nil {
 		return ""
 	}

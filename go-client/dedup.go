@@ -104,7 +104,8 @@ func (a *App) RemoveDuplicateShortcuts(ids []int64) (int, error) {
 	defer tx.Rollback()
 	count := 0
 	for _, id := range ids {
-		res, err := tx.Exec(`DELETE FROM shortcuts WHERE id = ?`, id)
+		// 与 DeleteShortcut 一致走软删除，清理后同样可以撤销。
+		res, err := tx.Exec(`UPDATE shortcuts SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, id)
 		if err != nil {
 			return count, err
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.0.0"
+const appVersion = "1.3.0"
 
 type App struct {
 	ctx    context.Context
@@ -115,7 +116,72 @@ func (a *App) startup(ctx context.Context) {
 	if a.hotkey != nil {
 		a.hotkey.start(ctx, a.hotkeySetting())
 	}
+	a.applyAlwaysOnTop()
 	a.restoreWindowGeometry()
+	// 自动备份放最后台执行，不挡启动。
+	go a.autoBackup()
+}
+
+// applyAlwaysOnTop 按配置恢复窗口置顶状态。
+func (a *App) applyAlwaysOnTop() {
+	bundle, err := a.GetSettingsBundle()
+	if err != nil {
+		return
+	}
+	if bundle.Settings["always_on_top"] == "true" && a.ctx != nil {
+		wailsruntime.WindowSetAlwaysOnTop(a.ctx, true)
+	}
+}
+
+// SetAlwaysOnTop 切换窗口置顶并持久化。
+func (a *App) SetAlwaysOnTop(enabled bool) error {
+	if a.ctx != nil {
+		wailsruntime.WindowSetAlwaysOnTop(a.ctx, enabled)
+	}
+	a.saveSettingValue("always_on_top", map[bool]string{true: "true", false: "false"}[enabled])
+	return nil
+}
+
+// autoBackup 距上次自动备份超过 7 天时静默备份一次，并清理旧备份与过期日志。
+func (a *App) autoBackup() {
+	bundle, err := a.GetSettingsBundle()
+	if err != nil {
+		return
+	}
+	today := time.Now().Format("2006-01-02")
+	needBackup := true
+	if last := strings.TrimSpace(bundle.Settings["last_auto_backup"]); last == today {
+		needBackup = false
+	} else if parsed, err := time.Parse("2006-01-02", last); err == nil && time.Since(parsed) < 7*24*time.Hour {
+		needBackup = false
+	}
+	if needBackup {
+		if _, err := a.BackupDatabase(); err != nil {
+			log.Println("auto backup:", err)
+		} else {
+			a.saveSettingValue("last_auto_backup", today)
+			_, _ = a.CleanOldBackups(10)
+		}
+	}
+	cleanupOldLogs(30 * 24 * time.Hour)
+}
+
+// cleanupOldLogs 删除超过 maxAge 的按天日志，防止 logs 目录无限增长。
+func cleanupOldLogs(maxAge time.Duration) {
+	entries, err := os.ReadDir(filepath.Join(dataDir(), "logs"))
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "ggdesk-") || !strings.HasSuffix(entry.Name(), ".log") {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dataDir(), "logs", entry.Name()))
+		}
+	}
 }
 
 // hotkeySetting 读取配置里的全局热键；配置读不到时退回默认值。
@@ -131,9 +197,9 @@ func (a *App) hotkeySetting() string {
 	return value
 }
 
-// LogFrontend 供前端把日志/错误传到后端 stderr（无 devtools 时的调试通道）。
+// LogFrontend 供前端把日志/错误传到后端日志（无 devtools 时的调试通道）。
 func (a *App) LogFrontend(message string) {
-	fmt.Println("[FRONTEND]", message)
+	log.Println("[FRONTEND]", message)
 }
 
 func (a *App) ensureDB() error {
@@ -189,6 +255,14 @@ func (a *App) initSchema() error {
 			name TEXT UNIQUE NOT NULL,
 			sort_order INTEGER DEFAULT 0
 		)`,
+		// 图标二级缓存：重启后免去逐个调用系统 API 重新提取。
+		`CREATE TABLE IF NOT EXISTS icon_cache (
+			key TEXT PRIMARY KEY,
+			data_url TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_shortcuts_category ON shortcuts(category)`,
+		`CREATE INDEX IF NOT EXISTS idx_shortcuts_is_pinned ON shortcuts(is_pinned)`,
+		`CREATE INDEX IF NOT EXISTS idx_shortcuts_added_at ON shortcuts(added_at)`,
 	}
 	for _, q := range queries {
 		if _, err := a.db.Exec(q); err != nil {
@@ -202,10 +276,30 @@ func (a *App) initSchema() error {
 	if err := a.ensureColumn("shortcuts", "is_pinned", "BOOLEAN DEFAULT 0"); err != nil {
 		return err
 	}
+	// 软删除列：支持「已移除」的撤销；NULL 表示正常，非空表示已删除时间。
+	if err := a.ensureColumn("shortcuts", "deleted_at", "TIMESTAMP"); err != nil {
+		return err
+	}
+	// 自定义排序列：仅「自定义」排序方式读取；0 表示从未手动排序。
+	if err := a.ensureColumn("shortcuts", "sort_order", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
+	// 一次性回填：把从未排序的行按录入顺序编号，之后的插入都显式取 max+1。
+	if _, err := a.db.Exec(`UPDATE shortcuts SET sort_order = id WHERE sort_order = 0`); err != nil {
+		return err
+	}
 	if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, ?)`, defaultCategory, 0); err != nil {
 		return err
 	}
 	if _, err := a.db.Exec(`UPDATE shortcuts SET category = ? WHERE category IS NULL OR TRIM(category) = ''`, defaultCategory); err != nil {
+		return err
+	}
+	// 老库清洗：历史版本允许创建名为"全部"的真实分类，会与虚拟筛选标签冲突；
+	// 统一并回默认分类后删掉。
+	if _, err := a.db.Exec(`UPDATE shortcuts SET category = ? WHERE TRIM(category) = ?`, defaultCategory, reservedCategoryName); err != nil {
+		return err
+	}
+	if _, err := a.db.Exec(`DELETE FROM categories WHERE TRIM(name) = ?`, reservedCategoryName); err != nil {
 		return err
 	}
 	return a.backfillCategories()
@@ -234,7 +328,7 @@ func (a *App) ensureColumn(table, name, definition string) error {
 }
 
 func (a *App) backfillCategories() error {
-	rows, err := a.db.Query(`SELECT DISTINCT category FROM shortcuts WHERE category IS NOT NULL AND TRIM(category) != ''`)
+	rows, err := a.db.Query(`SELECT DISTINCT category FROM shortcuts WHERE category IS NOT NULL AND TRIM(category) != '' AND deleted_at IS NULL`)
 	if err != nil {
 		return err
 	}
@@ -266,7 +360,7 @@ func (a *App) GetOverview() (Overview, error) {
 		return Overview{}, err
 	}
 	var total int
-	if err := a.db.QueryRow(`SELECT COUNT(*) FROM shortcuts`).Scan(&total); err != nil {
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM shortcuts WHERE deleted_at IS NULL`).Scan(&total); err != nil {
 		return Overview{}, err
 	}
 	categories, err := a.GetCategories(false)
@@ -293,6 +387,8 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 		orderBy = "run_count DESC, LOWER(name) ASC"
 	case "added":
 		orderBy = "added_at DESC"
+	case "custom":
+		orderBy = "sort_order ASC, LOWER(name) ASC"
 	}
 	// 置顶项永远排在最前，其余按用户选择的方式排序。
 	orderBy = "COALESCE(is_pinned, 0) DESC, " + orderBy
@@ -300,14 +396,15 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	query := strings.TrimSpace(filter.Query)
 	category := strings.TrimSpace(filter.Category)
 	args := []any{}
-	where := []string{}
+	where := []string{"deleted_at IS NULL"}
 	if category != "" && category != "全部" {
 		where = append(where, "category = ?")
 		args = append(args, category)
 	}
 	if query != "" {
-		like := "%" + strings.ToLower(query) + "%"
-		where = append(where, "(LOWER(name) LIKE ? OR LOWER(COALESCE(exe_path, '')) LIKE ? OR LOWER(COALESCE(category, '')) LIKE ?)")
+		// 用户输入里的 % _ 是 LIKE 通配符，必须转义，否则搜 "100%" 会变成前缀匹配。
+		like := "%" + escapeLike(strings.ToLower(query)) + "%"
+		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(COALESCE(exe_path, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like)
 	}
 
@@ -369,16 +466,113 @@ func (a *App) GetCategories(includeAll bool) ([]string, error) {
 	return names, nil
 }
 
+// GetCategoryCounts 返回各分类的快捷方式数量，供启动页分类徽标展示。
+func (a *App) GetCategoryCounts() (map[string]int64, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	rows, err := a.db.Query(`SELECT COALESCE(NULLIF(TRIM(category), ''), '默认') AS cat, COUNT(*)
+		FROM shortcuts WHERE deleted_at IS NULL
+		GROUP BY COALESCE(NULLIF(TRIM(category), ''), '默认')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var count int64
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, err
+		}
+		counts[cleanCategory(name)] = count
+	}
+	return counts, rows.Err()
+}
+
+// reservedCategoryName 是虚拟筛选标签；真实分类不允许占用这个名字，
+// 否则启动页会出现两个"全部"芯片，且该分类永远筛不出来。
+const reservedCategoryName = "全部"
+
+// ensureCategoryName 拒绝保留名；其余交给 cleanCategory 规范化。
+func ensureCategoryName(name string) (string, error) {
+	clean := cleanCategory(name)
+	if clean == reservedCategoryName {
+		return "", errors.New(`分类名不能叫"全部"`)
+	}
+	return clean, nil
+}
+
 func (a *App) CreateCategory(name string) (string, error) {
 	if err := a.ensureDB(); err != nil {
 		return "", err
 	}
-	clean := cleanCategory(name)
-	if clean == "" {
-		return "", errors.New("分类名称不能为空")
+	clean, err := ensureCategoryName(name)
+	if err != nil {
+		return "", err
 	}
-	_, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, clean)
+	// 新分类排在末尾，不打乱既有顺序。
+	_, err = a.db.Exec(`INSERT OR IGNORE INTO categories (name, sort_order)
+		VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))`, clean)
 	return clean, err
+}
+
+// MoveCategory 调整分类在启动页筛选条里的顺序；direction -1 上移，1 下移。
+func (a *App) MoveCategory(name string, direction int) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	name = cleanCategory(name)
+	if direction != -1 && direction != 1 {
+		return errors.New("direction 只能是 -1 或 1")
+	}
+	rows, err := a.db.Query(`SELECT name FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC`)
+	if err != nil {
+		return err
+	}
+	order := []string{}
+	for rows.Next() {
+		var current string
+		if err := rows.Scan(&current); err != nil {
+			rows.Close()
+			return err
+		}
+		order = append(order, current)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	index := -1
+	for i, current := range order {
+		if current == name {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return sql.ErrNoRows
+	}
+	next := index + direction
+	if next < 0 || next >= len(order) {
+		return nil // 已在边界，无需移动，也不算错误。
+	}
+	order[index], order[next] = order[next], order[index]
+
+	tx, err := a.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i, current := range order {
+		if _, err := tx.Exec(`UPDATE categories SET sort_order = ? WHERE name = ?`, i, current); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (a *App) RenameCategory(oldName, newName string) error {
@@ -386,8 +580,11 @@ func (a *App) RenameCategory(oldName, newName string) error {
 		return err
 	}
 	oldName = cleanCategory(oldName)
-	newName = cleanCategory(newName)
-	if oldName == "" || newName == "" {
+	newName, err := ensureCategoryName(newName)
+	if err != nil {
+		return err
+	}
+	if oldName == "" {
 		return errors.New("分类名称不能为空")
 	}
 	if oldName == defaultCategory {
@@ -439,11 +636,14 @@ func (a *App) UpdateShortcutCategory(id int64, category string) error {
 	if err := a.ensureDB(); err != nil {
 		return err
 	}
-	category = cleanCategory(category)
+	category, err := ensureCategoryName(category)
+	if err != nil {
+		return err
+	}
 	if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, category); err != nil {
 		return err
 	}
-	_, err := a.db.Exec(`UPDATE shortcuts SET category = ? WHERE id = ?`, category, id)
+	_, err = a.db.Exec(`UPDATE shortcuts SET category = ? WHERE id = ?`, category, id)
 	return err
 }
 
@@ -472,12 +672,34 @@ func (a *App) UpdateShortcutName(id int64, name string) error {
 	return nil
 }
 
+// DeleteShortcut 软删除：只打删除标记，列表立刻消失，但短期内可撤销。
 func (a *App) DeleteShortcut(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
 	}
-	_, err := a.db.Exec(`DELETE FROM shortcuts WHERE id = ?`, id)
-	return err
+	result, err := a.db.Exec(`UPDATE shortcuts SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UndoDeleteShortcut 撤销软删除，恢复显示。
+func (a *App) UndoDeleteShortcut(id int64) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	result, err := a.db.Exec(`UPDATE shortcuts SET deleted_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // TargetExists 判断某个目标是否已经在库中。前端在扫描结果里切换候选主程序后，
@@ -600,6 +822,9 @@ func (a *App) GetShortcutTarget(id int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if s.SourceType == "url" && strings.TrimSpace(s.ExePath) != "" {
+		return strings.TrimSpace(s.ExePath), nil
+	}
 	if target := shortcutFileTarget(s); target != "" {
 		return target, nil
 	}
@@ -635,6 +860,9 @@ func (a *App) OpenFileLocation(id int64) error {
 	if err != nil {
 		return err
 	}
+	if s.SourceType == "url" {
+		return errors.New("网页快捷方式没有文件位置")
+	}
 	target := s.ExePath
 	if _, err := os.Stat(target); err != nil && s.LnkPath != "" {
 		target = s.LnkPath
@@ -653,7 +881,7 @@ func (a *App) getShortcut(id int64) (Shortcut, error) {
 	err := a.db.QueryRow(`SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
 		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
 		COALESCE(is_pinned, 0), COALESCE(added_at, '')
-		FROM shortcuts WHERE id = ?`, id).
+		FROM shortcuts WHERE id = ? AND deleted_at IS NULL`, id).
 		Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt)
 	return s, err
 }
@@ -1157,10 +1385,11 @@ func (a *App) AddScanResults(results []ScanResult) (int, error) {
 			return count, err
 		}
 		var id int64
-		err := tx.QueryRow(`SELECT id FROM shortcuts WHERE exe_path = ?`, r.ExePath).Scan(&id)
+		err := tx.QueryRow(`SELECT id FROM shortcuts WHERE exe_path = ? AND deleted_at IS NULL`, r.ExePath).Scan(&id)
 		if err == sql.ErrNoRows {
-			_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`, name, r.ExePath, r.LnkPath, r.SourceType, r.Args, category, time.Now().Format(time.RFC3339))
+			_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at, sort_order)
+				VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
+				name, r.ExePath, r.LnkPath, r.SourceType, r.Args, category, time.Now().Format(time.RFC3339))
 		} else if err == nil {
 			_, err = tx.Exec(`UPDATE shortcuts SET name = ?, lnk_path = ?, source_type = ?, args = ?, category = ? WHERE id = ?`,
 				name, r.LnkPath, r.SourceType, r.Args, category, id)
@@ -1174,7 +1403,7 @@ func (a *App) AddScanResults(results []ScanResult) (int, error) {
 }
 
 func (a *App) existingTargets() (map[string]bool, error) {
-	rows, err := a.db.Query(`SELECT COALESCE(exe_path, ''), COALESCE(lnk_path, '') FROM shortcuts`)
+	rows, err := a.db.Query(`SELECT COALESCE(exe_path, ''), COALESCE(lnk_path, '') FROM shortcuts WHERE deleted_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -1205,6 +1434,11 @@ func cleanCategory(name string) string {
 
 func normalizeTarget(value string) string {
 	return strings.ToLower(strings.TrimSpace(filepath.Clean(value)))
+}
+
+// escapeLike 转义 LIKE 通配符，配合 ESCAPE '\' 使用。
+func escapeLike(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
 func looksLikeFilesystemPath(value string) bool {

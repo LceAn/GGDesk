@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +16,48 @@ type SettingsBundle struct {
 	Paths    map[string]string   `json:"paths"`
 }
 
+// readStartMinimized 在 wails.Run 之前读配置；此时 App/DB 还没建立，
+// 直接走 ini，读不到就用默认值（false）。
+func readStartMinimized() bool {
+	ini, err := loadINI(configFilePath())
+	if err != nil || ini == nil {
+		return false
+	}
+	return ini["Settings"]["start_minimized"] == "true"
+}
+
+// AppendListValue 向规则列表（黑名单/忽略目录等）追加一条并落盘。
+// 扫描页右键「快速屏蔽」走这里；重复值静默跳过。
+func (a *App) AppendListValue(key, value string) error {
+	file, ok := listFiles[key]
+	if !ok {
+		return errors.New("未知的规则列表: " + key)
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("值不能为空")
+	}
+	path := filepath.Join(configDir(), file)
+	values, err := loadListFile(path, nil)
+	if err != nil {
+		return err
+	}
+	for _, existing := range values {
+		if strings.EqualFold(existing, value) {
+			return nil // 已存在，视为成功。
+		}
+	}
+	fileHandle, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer fileHandle.Close()
+	if _, err := fileHandle.WriteString(value + "\n"); err != nil {
+		return err
+	}
+	return nil
+}
+
 var defaultSettings = map[string]string{
 	"last_scan_path":       "",
 	"output_path":          "",
@@ -26,6 +69,11 @@ var defaultSettings = map[string]string{
 	"launcher_sort_by":     "name",
 	"sidebar_collapsed":    "false",
 	"hotkey":               "Ctrl+Alt+G",
+	"hide_on_blur":         "false",
+	"close_action":         "exit",
+	"start_minimized":      "false",
+	"always_on_top":        "false",
+	"last_auto_backup":     "",
 }
 
 var defaultRules = map[string]string{

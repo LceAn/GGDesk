@@ -26,4 +26,4 @@ func (s *hotkeyService) current() string {
 	return s.active
 }
 
-func (s *hotkeyService) showWindow() {}
+func (s *hotkeyService) toggleWindow() {}

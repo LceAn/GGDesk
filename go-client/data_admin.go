@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,6 +47,38 @@ func (a *App) ResetDatabase() error {
 
 	if err := os.Remove(dbPath); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	return a.ensureDB()
+}
+
+// RestoreBackup 用指定备份覆盖当前数据库，恢复后重新打开连接。
+// WAL/SHM 是旧库的未合并写入，必须一并清掉，否则会污染恢复出来的数据。
+func (a *App) RestoreBackup(path string) error {
+	if err := a.ensureDB(); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return errors.New("备份文件不存在")
+	}
+
+	a.mu.Lock()
+	if a.db != nil {
+		_ = a.db.Close()
+		a.db = nil
+	}
+	dbPath := a.dbPath
+	a.mu.Unlock()
+	if dbPath == "" {
+		return errors.New("数据库路径未知")
+	}
+
+	if err := copyFile(path, dbPath); err != nil {
+		return err
+	}
+	for _, side := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Remove(side); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return a.ensureDB()
 }

@@ -6,3 +6,6 @@ package main
 func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 	return ""
 }
+
+// invalidateIconCache 非 Windows 无图标缓存，空实现。
+func (a *App) invalidateIconCache(targets []string) {}

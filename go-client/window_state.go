@@ -40,7 +40,8 @@ func formatGeometry(width, height, x, y int) string {
 }
 
 // restoreWindowGeometry 恢复上次退出时的窗口大小与位置。
-// 几何数据可能来自已拔掉的外接屏，因此位置必须和某块屏幕有交集才采用。
+// 几何数据可能来自已拔掉的外接屏，因此位置必须和虚拟桌面（所有屏幕的并集）
+// 有交集才采用；副屏常在主屏左侧（负坐标），不能用"坐标非负"来判断。
 func (a *App) restoreWindowGeometry() {
 	if a.ctx == nil {
 		return
@@ -53,15 +54,9 @@ func (a *App) restoreWindowGeometry() {
 	if !ok || width < minWindowWidth || height < minWindowHeight || width > 10000 || height > 10000 {
 		return
 	}
-	if screens, err := wailsruntime.ScreenGetAll(a.ctx); err == nil && len(screens) > 0 {
-		visible := false
-		for _, screen := range screens {
-			if x < screen.Width && y < screen.Height && x+width > 0 && y+height > 0 {
-				visible = true
-				break
-			}
-		}
-		if !visible {
+	if vx, vy, vw, vh, known := virtualScreenBounds(); known {
+		intersects := x < vx+vw && y < vy+vh && x+width > vx && y+height > vy
+		if !intersects {
 			return
 		}
 	}

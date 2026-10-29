@@ -1,5 +1,23 @@
 export namespace main {
 	
+	export class BackupFile {
+	    name: string;
+	    path: string;
+	    size: number;
+	    modified: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BackupFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.modified = source["modified"];
+	    }
+	}
 	export class BackupReport {
 	    path: string;
 	    size: number;
@@ -13,6 +31,70 @@ export namespace main {
 	        this.path = source["path"];
 	        this.size = source["size"];
 	    }
+	}
+	export class Shortcut {
+	    id: number;
+	    name: string;
+	    exePath: string;
+	    lnkPath: string;
+	    args: string;
+	    sourceType: string;
+	    category: string;
+	    runCount: number;
+	    pinned: boolean;
+	    addedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Shortcut(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.exePath = source["exePath"];
+	        this.lnkPath = source["lnkPath"];
+	        this.args = source["args"];
+	        this.sourceType = source["sourceType"];
+	        this.category = source["category"];
+	        this.runCount = source["runCount"];
+	        this.pinned = source["pinned"];
+	        this.addedAt = source["addedAt"];
+	    }
+	}
+	export class BrokenReport {
+	    items: Shortcut[];
+	    total: number;
+	    scanMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BrokenReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], Shortcut);
+	        this.total = source["total"];
+	        this.scanMs = source["scanMs"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class DuplicateItem {
 	    id: number;
@@ -110,6 +192,24 @@ export namespace main {
 	}
 	
 	
+	export class ExportReport {
+	    path: string;
+	    shortcuts: number;
+	    categories: number;
+	    cancelled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExportReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.shortcuts = source["shortcuts"];
+	        this.categories = source["categories"];
+	        this.cancelled = source["cancelled"];
+	    }
+	}
 	export class GenerateReport {
 	    outputPath: string;
 	    created: number;
@@ -126,6 +226,40 @@ export namespace main {
 	        this.created = source["created"];
 	        this.added = source["added"];
 	        this.failures = source["failures"];
+	    }
+	}
+	export class ImportReport {
+	    added: number;
+	    skipped: number;
+	    categories: number;
+	    cancelled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.added = source["added"];
+	        this.skipped = source["skipped"];
+	        this.categories = source["categories"];
+	        this.cancelled = source["cancelled"];
+	    }
+	}
+	export class MaintenanceReport {
+	    sizeBefore: number;
+	    sizeAfter: number;
+	    integrity: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MaintenanceReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sizeBefore = source["sizeBefore"];
+	        this.sizeAfter = source["sizeAfter"];
+	        this.integrity = source["integrity"];
 	    }
 	}
 	export class OutputShortcut {
@@ -270,36 +404,7 @@ export namespace main {
 	        this.paths = source["paths"];
 	    }
 	}
-	export class Shortcut {
-	    id: number;
-	    name: string;
-	    exePath: string;
-	    lnkPath: string;
-	    args: string;
-	    sourceType: string;
-	    category: string;
-	    runCount: number;
-	    pinned: boolean;
-	    addedAt: string;
 	
-	    static createFrom(source: any = {}) {
-	        return new Shortcut(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.exePath = source["exePath"];
-	        this.lnkPath = source["lnkPath"];
-	        this.args = source["args"];
-	        this.sourceType = source["sourceType"];
-	        this.category = source["category"];
-	        this.runCount = source["runCount"];
-	        this.pinned = source["pinned"];
-	        this.addedAt = source["addedAt"];
-	    }
-	}
 	export class ShortcutFilter {
 	    category: string;
 	    query: string;

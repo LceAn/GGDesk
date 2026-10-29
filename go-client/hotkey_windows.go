@@ -29,6 +29,8 @@ var (
 	procFindWindowW         = user32.NewProc("FindWindowW")
 	procShowWindow          = user32.NewProc("ShowWindow")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
 )
 
 const (
@@ -151,7 +153,7 @@ func (s *hotkeyService) start(ctx context.Context, initial string) {
 		}
 
 		var msg msgStruct
-		handler := s.showWindow
+		handler := s.toggleWindow
 		if s.onTrigger != nil {
 			handler = s.onTrigger
 		}
@@ -169,6 +171,8 @@ func (s *hotkeyService) start(ctx context.Context, initial string) {
 				s.mu.Lock()
 				next := s.pending
 				result := s.result
+				s.pending = ""
+				s.result = nil
 				s.mu.Unlock()
 				err := s.register(next)
 				if err == nil {
@@ -217,6 +221,11 @@ func (s *hotkeyService) set(combo string) error {
 		s.mu.Unlock()
 		return errors.New("热键服务尚未启动")
 	}
+	if s.pending != "" {
+		// 上一次切换还在消息线程处理中；并发 set 会互相覆盖 pending/result。
+		s.mu.Unlock()
+		return errors.New("正在切换热键，请稍候再试")
+	}
 	tid := s.threadID
 	result := make(chan error, 1)
 	s.pending = combo
@@ -238,23 +247,30 @@ func (s *hotkeyService) current() string {
 	return s.active
 }
 
-// showWindow 把主窗口显示出来并抢到前台。FindWindowW 用固定标题，
-// 窗口无边框且标题不会随页面变化，足够稳定。
-func (s *hotkeyService) showWindow() {
+// toggleWindow 热键触发：已经在前台就隐藏（再按唤回），否则唤到前台。
+// 这是启动器类工具的惯例——一个热键同时承担呼出与收起。
+func (s *hotkeyService) toggleWindow() {
 	s.mu.Lock()
 	ctx := s.ctx
 	s.mu.Unlock()
 	if ctx == nil {
 		return
 	}
-	wailsruntime.WindowShow(ctx)
-	wailsruntime.WindowUnminimise(ctx)
-
 	title, err := syscall.UTF16PtrFromString("GGDesk")
 	if err != nil {
 		return
 	}
 	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(title)))
+	if hwnd != 0 {
+		if visible, _, _ := procIsWindowVisible.Call(hwnd); visible != 0 {
+			if fg, _, _ := procGetForegroundWindow.Call(); fg == hwnd {
+				wailsruntime.WindowHide(ctx)
+				return
+			}
+		}
+	}
+	wailsruntime.WindowShow(ctx)
+	wailsruntime.WindowUnminimise(ctx)
 	if hwnd != 0 {
 		procShowWindow.Call(hwnd, swRestore)
 		procSetForegroundWindow.Call(hwnd)

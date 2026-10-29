@@ -116,10 +116,12 @@ func (a *App) upsertShortcut(result ScanResult) error {
 		return err
 	}
 	var id int64
-	err = tx.QueryRow(`SELECT id FROM shortcuts WHERE exe_path = ?`, result.ExePath).Scan(&id)
+	// 排除软删除行：否则重复加入同一目标会"更新"一条不可见的已删记录。
+	err = tx.QueryRow(`SELECT id FROM shortcuts WHERE exe_path = ? AND deleted_at IS NULL`, result.ExePath).Scan(&id)
 	if err == sql.ErrNoRows {
-		_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, result.Name, result.ExePath, result.LnkPath, result.SourceType, uwpArgs(result), category, time.Now().Format(time.RFC3339))
+		_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at, sort_order)
+			VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
+			result.Name, result.ExePath, result.LnkPath, result.SourceType, uwpArgs(result), category, time.Now().Format(time.RFC3339))
 	} else if err == nil {
 		_, err = tx.Exec(`UPDATE shortcuts SET name = ?, lnk_path = ?, source_type = ?, args = ?, category = ? WHERE id = ?`,
 			result.Name, result.LnkPath, result.SourceType, uwpArgs(result), category, id)
