@@ -1,47 +1,69 @@
 # GGDesk
 
-GGDesk 是一个面向 Windows 的桌面快捷方式扫描、分类和启动工具。仓库当前同时保留旧版 Python 代码和正在迁移的 Go/Wails 客户端；新功能优先进入 `go-client/`，`legacy/` 只用于迁移参考。
+GGDesk 是一个面向 Windows 的桌面快捷方式扫描、分类和启动工具（Go + Wails v2 + 原生 JS 前端）。仓库同时保留旧版 Python 代码（`legacy/`，仅作迁移参考）；所有新功能都进入 `go-client/`。
 
-## 当前实现
+## 功能总览
 
-Go/Wails 客户端已经支持：
+**启动页**
 
-- 读取或初始化本地 SQLite 快捷方式数据库
-- 扫描开始菜单、应用商店（UWP）和自定义目录中的程序
-- `.lnk` 真实目标解析（WScript.Shell）与 UWP AUMID 枚举
-- 程序图标提取（exe / `.lnk` / UWP 三条回退链，PNG base64 缓存）
-- 搜索、分类、重命名/删除分类和快捷方式归类
-- 规则驱动的黑名单、忽略目录、扩展名、大小和编程运行时过滤
-- 精确与模糊（Levenshtein）两段式查重
-- 生成 `.lnk`、输出目录预览、数据库备份与重置
-- 本地关键词加权的分类建议
+- 应用网格 + 原生图标（exe / `.lnk` / UWP 三级回退提取，进程内 + SQLite 两级缓存）
+- 单击启动；右键菜单：启动、管理员启动、打开文件位置、复制路径、固定、移动分类、重命名、编辑目标、属性、移除（可撤销）
+- 搜索（`Ctrl+K` / `/`，高亮匹配 + 最近搜索历史）、分类筛选（数量徽标 + 识别色）、排序（名称 / 热度 / 添加时间 / 自定义拖拽）
+- 键盘：`Ctrl+1..9` 直启前九项；方向键 + Enter 导航搜索结果；Esc 逐层退出直至收起窗口
+- 拖拽：exe/lnk 拖入窗口直接入库；网格内拖拽排序（自定义排序下）；拖到分类芯片即移动分类
 
-尚未实现的能力包括长任务进度（扫描是单次同步调用）、缓存库清理、来源角标和版本更新检测。全局热键（默认 `Ctrl+Alt+G`）已可用，可在设置 → 快捷页里修改。旧 Python/Qt 实现只作为迁移参考，不会被当作 Go 客户端的已完成能力。
+**窗口行为**（无边框 + Acrylic 玻璃）
+
+- 全局热键切换显示/隐藏（默认 `Ctrl+Alt+G`，设置页支持按键录制）
+- 可选：失焦自动隐藏、Esc 收起、关闭按钮隐藏到后台、启动时后台待命、开机自启
+- 记住窗口大小与位置；双击标题栏最大化；数据页可重置窗口位置
+- 单实例：重复启动唤起已有窗口
+
+**扫描与整理**
+
+- 流式扫描开始菜单 / UWP / 自定义目录（实时进度、可停止）
+- 规则引擎：黑名单、忽略目录、大小过滤、编程运行时、低质量路径、智能根目录识别（规则页可开关）
+- 智能候选主程序选择（评分排序 + 手动切换）
+- 一键智能分类（本地关键词加权）；精确与模糊（Levenshtein）两段式查重
+
+**数据管理**
+
+- SQLite（WAL）；软删除 + 撤销；失效条目检测与一键清理（可撤销）
+- 备份（列表 / 打开目录 / 清理旧备份）、VACUUM 整理与完整性检查
+- 导出 / 导入 JSON（换机迁移，按目标去重合并）
+- 分类排序（上移 / 下移）、生成 `.lnk` 与输出目录预览
 
 ## 架构
 
 ```text
 go-client/
-├── *.go                  Go/Wails 后端、SQLite 访问和扫描逻辑
-├── frontend/             Vite 前端（无框架原生 JS）
-└── build/                Wails 构建配置与平台资源
+├── main.go               入口：单实例、StartHidden、DragAndDrop 选项
+├── app.go                App 绑定面、schema、软删除、自定义排序
+├── maintenance.go        失效检测、备份管理、VACUUM、手动添加、重排序
+├── data_transfer.go      导出 / 导入 JSON
+├── instance_windows.go   单实例互斥量 + 唤起
+├── hotkey_windows.go     全局热键（注册 / 切换显隐）
+├── autostart_windows.go  开机自启（HKCU Run）
+├── window_state.go       窗口几何记忆
+├── icon_windows.go       图标提取 + 两级缓存
+├── frontend/src/         Vite 前端（无框架原生 JS）
+└── build/bin/            wails build 输出
 legacy/                   Python/Qt 旧实现，仅作迁移参考
 config/                   扫描规则和默认配置
 data/                     本地运行时数据库（不应提交）
 ```
 
-## 开发与验证
+## 开发与构建
 
-需要 Go 1.25+、Node.js 22+；完整桌面构建还需要 Wails CLI 和 Windows 环境。
+需要 Go 1.25+、Node.js 22+、Wails CLI v2、Windows 环境。
 
 ```bash
 cd go-client
-npm ci --prefix frontend
-npm run build --prefix frontend
-go test ./...
+wails build -platform windows    # 生成绑定 → 编译前端 → 产出 build/bin/go-client.exe
+go test ./...                    # 单元测试
 ```
 
-`go test` 验证配置解析、目标规范化和扫描辅助逻辑；GitHub Actions 会在 Linux 上执行前端构建与 Go 测试。Linux/macOS 环境不能替代 Windows 真机的 Wails、Shell/COM 和快捷方式验收。
+注意：前端绑定由 wails 自动生成到 `frontend/wailsjs/`；改动 `src/main.js` 后必须走 `wails build`（单独 `npm run build` 会因绑定未更新而失败）。产物内嵌 `frontend/dist`，发布前记得同步到实际运行的 exe 路径。`go test` 验证配置解析、目标规范化和扫描辅助逻辑；Linux/macOS 不能替代 Windows 真机的 Wails、Shell/COM 验收。
 
 ## 数据与隐私
 
