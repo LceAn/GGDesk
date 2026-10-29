@@ -543,7 +543,7 @@ function shortcutRow(item, index) {
   const cacheKey = iconKey(item);
   const icon = state.iconCache[cacheKey];
   return `
-    <article class="launcher-result ${state.query && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.query && index === state.activeIndex}" tabindex="0" draggable="true">
+    <article class="launcher-result ${index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0" draggable="true">
       ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
       ${appIcon(item.name, item.category, icon, item.id)}
       <span class="launcher-name">${state.query ? highlight(item.name, state.query) : esc(item.name)}</span>
@@ -1841,15 +1841,25 @@ async function handleKeyDown(event) {
     }
   }
 
-  if (target?.id !== "searchBox") return;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  // 搜索框之外的输入框（重命名、热键录制等）不劫持按键。
+  const inSearch = target?.id === "searchBox";
+  if (isEditable && !inSearch) return;
+
+  // 方向键在网格里移动选中项：上下整行、左右一格。搜索框内同样可用。
+  const arrows = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 };
+  if (arrows[event.key] !== undefined) {
     event.preventDefault();
     if (!state.shortcuts.length) return;
-    const direction = event.key === "ArrowDown" ? 1 : -1;
-    if (state.activeIndex < 0) state.activeIndex = direction > 0 ? 0 : state.shortcuts.length - 1;
-    else state.activeIndex = (state.activeIndex + direction + state.shortcuts.length) % state.shortcuts.length;
+    const vertical = event.key === "ArrowDown" || event.key === "ArrowUp";
+    const delta = arrows[event.key] * (vertical ? launcherColumnCount() : 1);
+    const last = state.shortcuts.length - 1;
+    if (state.activeIndex < 0) {
+      state.activeIndex = delta >= 0 ? 0 : last;
+    } else {
+      state.activeIndex = Math.min(last, Math.max(0, state.activeIndex + delta));
+    }
     renderLauncherResults();
-    focusSearchEnd();
+    if (inSearch) focusSearchEnd();
     ensureActiveVisible();
     return;
   }
@@ -1893,6 +1903,7 @@ function openHelpDialog() {
       ["Esc", "收起窗口（搜索打开时先清词 / 关搜索）"],
       ["Ctrl+K 或 /", "打开搜索"],
       ["直接打字", "输入即搜"],
+      ["↑ ↓ ← →", "在网格中移动选中项，Enter 启动"],
       ["Ctrl+1..9", "直启当前排序的第 1~9 项"],
       ["F1", "本帮助"],
     ]],
@@ -2852,6 +2863,18 @@ function appIcon(name, category, icon = "", id = "") {
 
 function iconKey(item) {
   return `${item.exePath || ""}|${item.lnkPath || ""}|${item.sourceType || ""}`;
+}
+
+// 网格当前列数：用首行元素数量推算，供上下方向键整行移动。
+function launcherColumnCount() {
+  const items = [...document.querySelectorAll(".launcher-results .launcher-result")];
+  if (items.length < 2) return 1;
+  // 首行可能被置顶分组截断，取「同一行里最多有几个」才是真实列数。
+  const perRow = new Map();
+  for (const item of items) {
+    perRow.set(item.offsetTop, (perRow.get(item.offsetTop) || 0) + 1);
+  }
+  return Math.max(1, ...perRow.values());
 }
 
 function renderLauncherResults() {
