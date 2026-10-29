@@ -609,7 +609,7 @@ function shortcutSettingsView() {
               <option value="minimized" ${state.settings?.settings?.start_minimized === "true" ? "selected" : ""}>后台待命（热键唤出）</option>
             </select>
           </label>
-          <label class="checkline" title="登录 Windows 后自动运行 GGDesk">
+          <label class="checkline rule-toggle setting-toggle" title="登录 Windows 后自动运行 GGDesk">
             <input id="settingAutostart" type="checkbox" ${state.autostart ? "checked" : ""}> <span>开机自动启动</span>
           </label>
           <label>图标大小
@@ -622,10 +622,10 @@ function shortcutSettingsView() {
               <option value="system" ${state.themeSetting === "system" ? "selected" : ""}>跟随系统</option>
             </select>
           </label>
-          <label class="checkline" title="切到其他窗口时自动收起，热键唤回">
+          <label class="checkline rule-toggle setting-toggle" title="切到其他窗口时自动收起，热键唤回">
             <input id="settingHideOnBlur" type="checkbox" ${state.hideOnBlur ? "checked" : ""}> <span>失焦时自动隐藏窗口</span>
           </label>
-          <label class="checkline" title="GGDesk 始终显示在其他窗口之上">
+          <label class="checkline rule-toggle setting-toggle" title="GGDesk 始终显示在其他窗口之上">
             <input id="settingAlwaysOnTop" type="checkbox" ${state.alwaysOnTop ? "checked" : ""}> <span>窗口置顶</span>
           </label>
           <label>关闭按钮行为

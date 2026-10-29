@@ -307,6 +307,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .rule-toggle input[type="checkbox"]:checked { background: var(--accent); }
 .rule-toggle input[type="checkbox"]:checked::after { transform: translateX(16px); }
 .rule-toggle span { color: var(--text-muted); font-size: 12px; }
+/* 设置页里的开关：文字在左、开关在右，和规则卡片保持同一套控件。 */
+.setting-toggle { flex-direction: row-reverse !important; justify-content: space-between; gap: 14px; padding: 2px 0; }
+.setting-toggle span { color: var(--text); font-size: 13px; }
 .rule-card { padding: 16px; }
 .rule-card .panel-heading { margin-bottom: 12px; }
 .rule-card:last-child:nth-child(odd) { position: relative; grid-column: 1 / -1; padding-right: 200px; }
