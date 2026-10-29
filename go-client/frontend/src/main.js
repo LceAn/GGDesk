@@ -162,7 +162,6 @@ const state = {
   sortBy: "name",
   outputPath: "",
   dedupThreshold: 0.6,
-  searchOpen: false,
   busy: false,
   toast: "",
   toastType: "success",
@@ -501,11 +500,25 @@ function quickView() {
                 ? (state.overview?.total ?? 0)
                 : (state.categoryCounts?.[category] ?? 0);
               return `
-              <button class="filter-chip ${category === state.selectedCategory ? "active" : ""}" data-category-filter="${esc(category)}" role="tab" aria-selected="${category === state.selectedCategory}" title="${esc(category)} · ${count} 个快捷方式">${category !== "全部" ? `<span class="chip-dot" style="--dot:${categoryColor(category)}"></span>` : ""}${esc(category)}<span class="chip-count">${count}</span></button>
+              <button class="filter-chip ${category === state.selectedCategory ? "active" : ""}" data-category-filter="${esc(category)}" role="tab" aria-selected="${category === state.selectedCategory}" title="${esc(category)} · ${count} 个快捷方式">${category !== "全部" ? `<span class="chip-dot" style="--dot:${categoryColor(category)}"></span>` : ""}${esc(category)}</button>
             `;}).join("")}
             </div>
           </div>
           <div class="launcher-actions">
+            <div class="launcher-search ${state.query ? "has-value" : ""}" role="search">
+              <i class="launcher-search-icon" data-lucide="search"></i>
+              <input id="searchBox" autocomplete="off" spellcheck="false" value="${esc(state.query)}" placeholder="搜索应用" aria-label="搜索快捷方式">
+              ${state.query ? `<button id="clearSearch" class="search-clear" title="清空搜索" aria-label="清空搜索"><i data-lucide="x"></i></button>` : ""}
+              ${state.searchHistory.length ? `<div class="search-history-panel" aria-label="搜索历史">
+                <div class="search-history-head">
+                  <span class="search-history-label">最近搜索</span>
+                  <button type="button" class="search-history-clear" id="clearSearchHistory" title="清空搜索历史" aria-label="清空搜索历史"><i data-lucide="trash-2"></i></button>
+                </div>
+                <div class="search-history-list">
+                  ${state.searchHistory.map((word) => `<button type="button" class="search-history-item" data-search-history="${esc(word)}">${esc(word)}</button>`).join("")}
+                </div>
+              </div>` : ""}
+            </div>
             <label class="launcher-sort-control" title="排序方式">
               <i data-lucide="arrow-down-up"></i>
               <select id="sortBy" class="launcher-sort" aria-label="快捷方式排序">
@@ -516,20 +529,8 @@ function quickView() {
               </select>
               <i class="sort-chevron" data-lucide="chevron-down"></i>
             </label>
-            ${!state.searchOpen && !state.query ? `<button id="openSearch" class="search-trigger" title="搜索快捷方式" aria-label="搜索快捷方式"><i data-lucide="search"></i></button>` : ""}
           </div>
         </div>
-        ${state.searchOpen || state.query ? `<div class="launcher-searchbox ${state.loading ? "is-loading" : ""}">
-            <i class="searchbox-icon" data-lucide="search"></i>
-            <input id="searchBox" autocomplete="off" spellcheck="false" value="${esc(state.query)}" placeholder="搜索应用、分类或路径">
-            ${state.query ? `<button id="clearSearch" class="search-clear" title="清空搜索" aria-label="清空搜索"><i data-lucide="x"></i></button>` : ""}
-            <button id="closeSearch" class="search-close" title="关闭搜索" aria-label="关闭搜索"><i data-lucide="x"></i></button>
-          </div>
-          ${!state.query && state.searchHistory.length ? `<div class="search-history" aria-label="搜索历史">
-            <span class="search-history-label">最近</span>
-            ${state.searchHistory.map((word) => `<button type="button" class="search-history-item" data-search-history="${esc(word)}">${esc(word)}</button>`).join("")}
-            <button type="button" class="search-history-clear" id="clearSearchHistory" title="清空搜索历史"><i data-lucide="trash-2"></i></button>
-          </div>` : ""}` : ""}
       </div>
       <div class="launcher-results" role="listbox" aria-label="快捷方式结果" aria-busy="${state.loading}">
         ${shortcutResultsMarkup()}
@@ -542,7 +543,7 @@ function shortcutRow(item, index) {
   const cacheKey = iconKey(item);
   const icon = state.iconCache[cacheKey];
   return `
-    <article class="launcher-result ${state.searchOpen && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.searchOpen && index === state.activeIndex}" tabindex="0" draggable="true">
+    <article class="launcher-result ${state.query && index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${state.query && index === state.activeIndex}" tabindex="0" draggable="true">
       ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
       ${appIcon(item.name, item.category, icon, item.id)}
       <span class="launcher-name">${state.query ? highlight(item.name, state.query) : esc(item.name)}</span>
@@ -1277,15 +1278,8 @@ async function handleClick(event) {
 
   const id = event.target.closest("[id]")?.id || event.target.id;
   try {
-    if (id === "openSearch") {
-      openSearch();
-    } else if (id === "toggleTheme") {
+    if (id === "toggleTheme") {
       await toggleTheme();
-    } else if (id === "closeSearch") {
-      state.searchOpen = false;
-      state.query = "";
-      state.activeIndex = 0;
-      await loadShortcuts();
     } else if (id === "clearSearch") {
       state.query = "";
       state.activeIndex = 0;
@@ -1441,7 +1435,6 @@ async function handleChange(event) {
 
 async function handleInput(event) {
   if (event.target.id === "searchBox") {
-    state.searchOpen = true;
     state.query = event.target.value;
     state.activeIndex = 0;
     try {
@@ -1791,7 +1784,6 @@ async function handleKeyDown(event) {
   // 输入即搜：启动页直接打字就进入搜索（PowerToys 式），空格/控制键除外。
   if (!isEditable && !event.ctrlKey && !event.altKey && !event.metaKey && event.key.length === 1 && event.key !== " ") {
     event.preventDefault();
-    state.searchOpen = true;
     state.query = event.key;
     state.activeIndex = 0;
     render();
@@ -1868,9 +1860,8 @@ async function handleKeyDown(event) {
       state.activeIndex = 0;
       await loadShortcuts();
       focusSearchEnd();
-    } else if (state.searchOpen) {
-      state.searchOpen = false;
-      render();
+    } else if (document.activeElement?.id === "searchBox") {
+      document.activeElement.blur();
     } else {
       // 启动器惯例：Esc 逐层退出，最后一步收起窗口，热键随时唤回。
       WindowHide();
@@ -2871,7 +2862,7 @@ function renderLauncherResults() {
   }
   results.setAttribute("aria-busy", String(state.loading));
   results.innerHTML = shortcutResultsMarkup();
-  document.querySelector(".launcher-searchbox")?.classList.toggle("is-loading", state.loading);
+  document.querySelector(".launcher-search")?.classList.toggle("is-loading", state.loading);
   drawActionIcons();
   if (!state.loading) observeShortcutIcons(state.shortcutRequest);
 }
@@ -3012,8 +3003,10 @@ function handleWindowBlur() {
 
 function openSearch() {
   if (state.view !== "quick") return;
-  state.searchOpen = true;
-  render();
+  // 搜索框常驻，只需聚焦；不重绘，避免打断输入和造成布局跳动。
+  const input = document.querySelector("#searchBox");
+  if (!input) return;
+  input.focus();
   focusSearchEnd();
 }
 
