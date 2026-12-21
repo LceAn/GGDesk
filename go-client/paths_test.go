@@ -137,13 +137,13 @@ func TestListShortcutsPutsPinnedItemsFirst(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE shortcuts (
 		id INTEGER PRIMARY KEY, name TEXT, exe_path TEXT, lnk_path TEXT, args TEXT,
 		source_type TEXT, category TEXT, run_count INTEGER, is_pinned BOOLEAN, added_at TEXT,
-		deleted_at TIMESTAMP
+		deleted_at TIMESTAMP, last_run_at TEXT, hotkey TEXT, aliases TEXT
 	)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO shortcuts VALUES
-		(1, 'Alpha', '', '', '', 'custom', '默认', 0, 0, '', NULL),
-		(2, 'Zulu',  '', '', '', 'custom', '默认', 0, 1, '', NULL)`); err != nil {
+		(1, 'Alpha', '', '', '', 'custom', '默认', 0, 0, '', NULL, NULL, NULL, NULL),
+		(2, 'Zulu',  '', '', '', 'custom', '默认', 0, 1, '', NULL, NULL, NULL, NULL)`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +210,7 @@ func TestListShortcutsEscapesLikeWildcards(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE shortcuts (
 		id INTEGER PRIMARY KEY, name TEXT, exe_path TEXT, lnk_path TEXT, args TEXT,
 		source_type TEXT, category TEXT, run_count INTEGER, is_pinned BOOLEAN, added_at TEXT,
-		deleted_at TIMESTAMP)`); err != nil {
+		deleted_at TIMESTAMP, last_run_at TEXT, hotkey TEXT, aliases TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO shortcuts (id, name, exe_path, lnk_path, args, source_type, category, run_count, is_pinned, added_at) VALUES

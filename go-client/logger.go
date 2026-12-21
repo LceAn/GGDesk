@@ -21,8 +21,29 @@ func setupFileLogging() {
 	if err != nil {
 		return
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, file))
+	log.SetOutput(combinedWriter{file, os.Stderr})
 	log.SetFlags(log.Ldate | log.Ltime)
+}
+
+// combinedWriter 依次写多个出口，单个出口失败不影响其它出口。
+// 生产包是 GUI 子系统、没有控制台，stderr 句柄无效；io.MultiWriter 会在第一个出口
+// 出错时直接放弃后面的出口，结果文件里一条日志都没有。
+type combinedWriter []io.Writer
+
+func (writers combinedWriter) Write(p []byte) (int, error) {
+	for _, writer := range writers {
+		_, _ = writer.Write(p)
+	}
+	return len(p), nil
+}
+
+// OpenConfigDir 用资源管理器打开配置目录（规则列表文件所在）。
+func (a *App) OpenConfigDir() error {
+	dir := configDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	return execExplorer(dir)
 }
 
 // OpenLogsDir 用资源管理器打开日志目录。

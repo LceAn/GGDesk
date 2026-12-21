@@ -3,11 +3,17 @@ package main
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
+
+// configMu 串行化对 config.ini 和规则列表文件的读写，避免后台自动备份、
+// 窗口关闭保存几何与前端改设置并发写入损坏配置文件。
+var configMu sync.Mutex
 
 type SettingsBundle struct {
 	Settings map[string]string   `json:"settings"`
@@ -37,7 +43,16 @@ func (a *App) AppendListValue(key, value string) error {
 	if value == "" {
 		return errors.New("值不能为空")
 	}
-	path := filepath.Join(configDir(), file)
+	return appendListToFile(filepath.Join(configDir(), file), value)
+}
+
+// appendListToFile 追加一行到列表文件，忽略大小写去重并保持有序；可独立测试。
+func appendListToFile(path, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 	values, err := loadListFile(path, nil)
 	if err != nil {
 		return err
@@ -47,15 +62,7 @@ func (a *App) AppendListValue(key, value string) error {
 			return nil // 已存在，视为成功。
 		}
 	}
-	fileHandle, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer fileHandle.Close()
-	if _, err := fileHandle.WriteString(value + "\n"); err != nil {
-		return err
-	}
-	return nil
+	return saveListFile(path, append(values, value))
 }
 
 var defaultSettings = map[string]string{
@@ -63,17 +70,34 @@ var defaultSettings = map[string]string{
 	"output_path":          "",
 	"window_geometry":      "",
 	"theme":                "light",
-	"is_first_run":         "false",
+	"is_first_run":         "true",
 	"launcher_icon_size":   "72",
 	"launcher_show_badges": "true",
 	"launcher_sort_by":     "name",
 	"sidebar_collapsed":    "false",
 	"hotkey":               "Ctrl+Alt+G",
-	"hide_on_blur":         "false",
-	"close_action":         "exit",
-	"start_minimized":      "false",
-	"always_on_top":        "false",
-	"last_auto_backup":     "",
+	// hotkey_enabled 是全局热键的开关：停用只是不注册，组合键留着，随时可以再开。
+	"hotkey_enabled": "true",
+	// minimize_action 是最小化按钮的行为：taskbar 缩到任务栏，tray 收进托盘。
+	"minimize_action": "taskbar",
+	"hide_on_blur":    "false",
+	"close_action":    "exit",
+	"start_minimized": "false",
+	"always_on_top":   "false",
+	// hotkey_position 是热键 / 托盘把窗口叫出来时落在哪：remember 上次的位置，cursor 鼠标所在屏正中，center 主屏正中。
+	"hotkey_position": "remember",
+	// focus_running：程序已经开着窗口时，再启动是切到那个窗口（true）还是照常再开一个（false，默认）。
+	"focus_running": "false",
+	// launcher_hide_labels：启动页只显示图标、不显示名称。
+	"launcher_hide_labels": "false",
+	// search_engine：搜索框里没有匹配项时「联网搜索」用的引擎（见前端的搜索引擎表）。
+	"search_engine":           "bing",
+	"last_auto_backup":        "",
+	"scan_include_start_menu": "true",
+	"scan_include_uwp":        "false",
+	"ai_base_url":             "",
+	"ai_model":                "",
+	"ai_api_key":              "",
 }
 
 var defaultRules = map[string]string{
@@ -117,11 +141,15 @@ var listFiles = map[string]string{
 }
 
 func (a *App) GetSettingsBundle() (SettingsBundle, error) {
+	configMu.Lock()
+	defer configMu.Unlock()
 	ini, err := loadINI(configFilePath())
 	if err != nil {
 		return SettingsBundle{}, err
 	}
 	settings := mergeDefaults(ini["Settings"], defaultSettings)
+	// AI 密钥不随设置包发给界面（界面只拿得到「有没有、尾号是什么」，见 GetAISettings）。
+	settings["ai_api_key"] = ""
 	rules := mergeDefaults(ini["Rules"], defaultRules)
 	lists := map[string][]string{}
 	for key, file := range listFiles {
@@ -145,10 +173,23 @@ func (a *App) GetSettingsBundle() (SettingsBundle, error) {
 }
 
 func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
+	// 整个保存过程都在锁里：中途要读一次改动之前的设置（判断热键是不是真的变了、回滚成什么）。
+	configMu.Lock()
+	defer configMu.Unlock()
+	settings := mergeDefaults(bundle.Settings, defaultSettings)
+	stored := map[string]string{}
+	if ini, err := loadINI(configFilePath()); err == nil {
+		stored = mergeDefaults(ini["Settings"], defaultSettings)
+	}
 	if err := os.MkdirAll(configDir(), 0755); err != nil {
 		return err
 	}
-	settings := mergeDefaults(bundle.Settings, defaultSettings)
+	// 设置包里的 AI 密钥恒为空，空表示「没有改动」：把已经存下的那把留着。
+	if strings.TrimSpace(settings["ai_api_key"]) == "" {
+		settings["ai_api_key"] = stored[aiAPIKeyKey]
+	}
+	hotkeyErr := a.applyHotkeySetting(settings, stored)
+
 	ini := map[string]map[string]string{
 		"Settings": settings,
 		"Rules":    mergeDefaults(bundle.Rules, defaultRules),
@@ -157,21 +198,49 @@ func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 		return err
 	}
 	for key, file := range listFiles {
-		values := bundle.Lists[key]
-		if len(values) == 0 {
+		values, exists := bundle.Lists[key]
+		if !exists || values == nil {
 			values = defaultLists[key]
 		}
 		if err := saveListFile(filepath.Join(configDir(), file), values); err != nil {
 			return err
 		}
 	}
-	// 热键放在最后应用：其余设置先落盘，热键冲突时只回滚热键本身。
-	if a.hotkey != nil {
-		if err := a.hotkey.set(settings["hotkey"]); err != nil {
-			return err
+	return hotkeyErr
+}
+
+// applyHotkeySetting 让全局热键的注册状态跟上设置。
+// 新填的组合键写成规范形式；「应该注册的热键」（看启用开关和组合键）和改动之前不一样时才去动热键线程，
+// 所以启动时没注册上的热键不会在每次保存别的设置时反复报错。
+// 和某条快捷方式自己的热键冲突、或者被别的程序占了注册不上时，把热键相关的两项回滚成改动之前的样子，
+// 不把一个不生效的热键写进 config.ini。返回的错误在设置照常保存之后交给调用方去提示。
+func (a *App) applyHotkeySetting(settings, stored map[string]string) error {
+	var hotkeyErr error
+	if combo := strings.TrimSpace(settings["hotkey"]); combo != "" && combo != strings.TrimSpace(stored["hotkey"]) {
+		if canonical, err := normalizeHotkey(combo); err == nil {
+			settings["hotkey"] = canonical
+		} else {
+			hotkeyErr = err
+			settings["hotkey"] = stored["hotkey"]
 		}
 	}
-	return nil
+	desired, previous := desiredGlobalHotkey(settings), desiredGlobalHotkey(stored)
+	if hotkeyErr != nil || desired == previous || a.hotkey == nil || !a.hotkey.isStarted() {
+		return hotkeyErr
+	}
+	if desired != "" {
+		if name, taken := a.shortcutHotkeyOwner(desired, 0); taken {
+			hotkeyErr = fmt.Errorf("热键 %s 已经分给了“%s”，请先改掉它的热键", desired, name)
+		}
+	}
+	if hotkeyErr == nil {
+		hotkeyErr = a.hotkey.set(desired)
+	}
+	if hotkeyErr == nil {
+		return nil
+	}
+	settings["hotkey"], settings["hotkey_enabled"] = stored["hotkey"], stored["hotkey_enabled"]
+	return hotkeyErr
 }
 
 func loadINI(path string) (map[string]map[string]string, error) {
@@ -208,6 +277,20 @@ func loadINI(path string) (map[string]map[string]string, error) {
 		}
 		result[section][strings.TrimSpace(key)] = strings.TrimSpace(value)
 	}
+	// 旧版本把一部分设置项写进了 [Rules]（配置里留着 launcher_icon_size = 72 这类重复的键）：
+	// 读取时归位——本段已有的值优先，另一段独有的挪回来，免得看配置的人被两个不同的值弄糊涂。
+	relocate := func(wrong, right string, known map[string]string) {
+		for key := range known {
+			if value, misplaced := result[wrong][key]; misplaced {
+				if _, kept := result[right][key]; !kept {
+					result[right][key] = value
+				}
+				delete(result[wrong], key)
+			}
+		}
+	}
+	relocate("Rules", "Settings", defaultSettings)
+	relocate("Settings", "Rules", defaultRules)
 	return result, scanner.Err()
 }
 

@@ -20,18 +20,18 @@ type ExportReport struct {
 }
 
 type ImportReport struct {
-	Added      int `json:"added"`
-	Skipped    int `json:"skipped"`
-	Categories int `json:"categories"`
+	Added      int  `json:"added"`
+	Skipped    int  `json:"skipped"`
+	Categories int  `json:"categories"`
 	Cancelled  bool `json:"cancelled"`
 }
 
 // exportPayload 是导出文件的顶层结构；ImportedShortcut 刻意只保留可迁移字段。
 type exportPayload struct {
-	Version    string            `json:"version"`
-	ExportedAt string            `json:"exportedAt"`
-	Shortcuts  []ImportShortcut  `json:"shortcuts"`
-	Categories []string          `json:"categories"`
+	Version    string           `json:"version"`
+	ExportedAt string           `json:"exportedAt"`
+	Shortcuts  []ImportShortcut `json:"shortcuts"`
+	Categories []string         `json:"categories"`
 }
 
 type ImportShortcut struct {
@@ -42,6 +42,21 @@ type ImportShortcut struct {
 	SourceType string `json:"sourceType"`
 	Category   string `json:"category"`
 	RunCount   int    `json:"runCount"`
+	Pinned     bool   `json:"pinned"`
+	LastRunAt  string `json:"lastRunAt"`
+	Aliases    string `json:"aliases"`
+}
+
+// parseImportPayload 校验并解析导出文件内容；独立出来便于对畸形输入做测试。
+func parseImportPayload(data []byte) (exportPayload, error) {
+	var payload exportPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return payload, fmt.Errorf("文件不是有效的 GGDesk 导出文件: %w", err)
+	}
+	if len(payload.Shortcuts) == 0 && len(payload.Categories) == 0 {
+		return payload, errors.New("导出文件里没有可导入的数据")
+	}
+	return payload, nil
 }
 
 // ExportData 把快捷方式与分类导出为 JSON（不含设置与规则，避免覆盖目标机器的个性化配置）。
@@ -63,7 +78,7 @@ func (a *App) ExportData() (ExportReport, error) {
 	if strings.TrimSpace(path) == "" {
 		return ExportReport{Cancelled: true}, nil
 	}
-	if !strings.EqualFold(strings.ToLower(path[len(path)-5:]), ".json") {
+	if !strings.HasSuffix(strings.ToLower(path), ".json") {
 		path += ".json"
 	}
 
@@ -90,6 +105,9 @@ func (a *App) ExportData() (ExportReport, error) {
 			SourceType: s.SourceType,
 			Category:   s.Category,
 			RunCount:   s.RunCount,
+			Pinned:     s.Pinned,
+			LastRunAt:  s.LastRunAt,
+			Aliases:    s.Aliases,
 		})
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
@@ -124,14 +142,15 @@ func (a *App) ImportData() (ImportReport, error) {
 	if err != nil {
 		return ImportReport{}, err
 	}
-	var payload exportPayload
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return ImportReport{}, fmt.Errorf("文件不是有效的 GGDesk 导出文件: %w", err)
+	payload, err := parseImportPayload(data)
+	if err != nil {
+		return ImportReport{}, err
 	}
-	if len(payload.Shortcuts) == 0 && len(payload.Categories) == 0 {
-		return ImportReport{}, errors.New("导出文件里没有可导入的数据")
-	}
+	return a.mergeImportPayload(payload)
+}
 
+// mergeImportPayload 是导入的入库部分（选文件之后）：目标已存在的跳过，新目标插入，分类自动补齐。
+func (a *App) mergeImportPayload(payload exportPayload) (ImportReport, error) {
 	existing, err := a.existingTargets()
 	if err != nil {
 		return ImportReport{}, err
@@ -177,6 +196,11 @@ func (a *App) ImportData() (ImportReport, error) {
 			report.Skipped++
 			continue
 		}
+		// 导出文件里带着这一版已经不认识的系统命令（比如从更新的版本导出）：加进来也执行不了，跳过。
+		if item.SourceType == "system" && !isSystemCommandID(item.ExePath) {
+			report.Skipped++
+			continue
+		}
 		category := mapReserved(item.Category)
 		name := strings.TrimSpace(item.Name)
 		if name == "" {
@@ -187,11 +211,12 @@ func (a *App) ImportData() (ImportReport, error) {
 		if runCount < 0 {
 			runCount = 0
 		}
-		if _, err := tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, run_count, added_at, sort_order)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
+		aliases, _ := normalizeAliases(item.Aliases)
+		if _, err := tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, run_count, is_pinned, last_run_at, added_at, sort_order, aliases)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts), ?)`,
 			name, strings.TrimSpace(item.ExePath), strings.TrimSpace(item.LnkPath),
 			strings.TrimSpace(item.SourceType), strings.TrimSpace(item.Args),
-			category, runCount, time.Now().Format(time.RFC3339)); err != nil {
+			category, runCount, item.Pinned, strings.TrimSpace(item.LastRunAt), time.Now().Format(time.RFC3339), aliases); err != nil {
 			return report, err
 		}
 		existing[key] = true

@@ -38,6 +38,8 @@ func (a *App) AnalyzeDuplicates(threshold float64) (DedupResult, error) {
 	if err != nil {
 		return DedupResult{}, err
 	}
+	// 系统命令（关机 / 取消关机、各个设置页）名字天然相近，但谁都不多余，不进重复项分析。
+	shortcuts = withoutSystemCommands(shortcuts)
 	items := make([]DuplicateItem, 0, len(shortcuts))
 	for _, s := range shortcuts {
 		items = append(items, DuplicateItem{
@@ -93,26 +95,9 @@ func (a *App) AnalyzeDuplicates(threshold float64) (DedupResult, error) {
 	return DedupResult{Groups: groups, Total: total}, nil
 }
 
+// RemoveDuplicateShortcuts 清理重复项：与 DeleteShortcut 一致走软删除，清理后同样可以撤销。
 func (a *App) RemoveDuplicateShortcuts(ids []int64) (int, error) {
-	if err := a.ensureDB(); err != nil {
-		return 0, err
-	}
-	tx, err := a.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	count := 0
-	for _, id := range ids {
-		// 与 DeleteShortcut 一致走软删除，清理后同样可以撤销。
-		res, err := tx.Exec(`UPDATE shortcuts SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, id)
-		if err != nil {
-			return count, err
-		}
-		n, _ := res.RowsAffected()
-		count += int(n)
-	}
-	return count, tx.Commit()
+	return a.BatchDeleteShortcuts(ids)
 }
 
 func exactDuplicateGroups(items []DuplicateItem) []DuplicateGroup {

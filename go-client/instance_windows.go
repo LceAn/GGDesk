@@ -3,9 +3,7 @@
 package main
 
 import (
-	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,6 +25,9 @@ func ensureSingleInstance() bool {
 	if err != nil {
 		// 只有 ERROR_ALREADY_EXISTS 才是「已有实例」；其他错误不拦启动。
 		if err == windows.ERROR_ALREADY_EXISTS {
+			if handle != 0 {
+				_ = windows.CloseHandle(handle)
+			}
 			focusExistingInstance(2 * time.Second)
 			return false
 		}
@@ -36,17 +37,14 @@ func ensureSingleInstance() bool {
 	return true
 }
 
-// focusExistingInstance 轮询查找已有窗口。第一个实例可能还在创建窗口，
-// 所以不能只查一次就放弃。
+// focusExistingInstance 轮询查找已有 GGDesk Wails 窗口（按窗口类名 + 标题精确匹配，
+// 避免误拉名为 "GGDesk" 的资源管理器窗口）。支持唤醒隐藏到后台的实例。
 func focusExistingInstance(timeout time.Duration) {
-	title, err := syscall.UTF16PtrFromString("GGDesk")
-	if err != nil {
-		return
-	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(title)))
+		hwnd := findGGDeskWindow()
 		if hwnd != 0 {
+			procShowWindow.Call(hwnd, swShow)
 			procShowWindow.Call(hwnd, swRestore)
 			procSetForegroundWindow.Call(hwnd)
 			return

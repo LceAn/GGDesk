@@ -1,5 +1,10 @@
 import "./style.css";
 import {
+  Bot,
+  BrainCircuit,
+  Cable,
+  Eye,
+  Plug,
   AlertTriangle,
   ArrowDownUp,
   ArrowLeft,
@@ -35,19 +40,34 @@ import {
   Pin,
   PinOff,
   Layers,
+  // Keyboard：右键菜单「设置热键…」的图标（v1.4.5 起就引用了，但没登记进图标表，一直画不出来）。
+  Keyboard,
+  Calculator,
+  Globe,
+  Terminal,
+  Ruler,
+  FolderSearch,
+  SearchX,
+  AppWindow,
   Tag,
   Trash2,
   X,
   createIcons,
 } from "lucide";
 import { ClipboardSetText, EventsOn, OnFileDrop, WindowHide, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
+import { BRAND_MARK } from "./brand.js";
+import { convertUnits, evaluateExpression, fillSearchTemplate, looksLikeWebURL, searchQuery, SEARCH_ENGINES, searchEngineName, searchURL, webAddress, withThousands } from "./calc.js";
 import {
+  AIClassify,
   AddScanResults,
   AnalyzeDuplicates,
   AppendListValue,
   AutoClassify,
   BackupDatabase,
+  BatchDeleteShortcuts,
+  BatchMoveShortcuts,
   CancelScan,
+  CheckShortcutTarget,
   CleanOldBackups,
   CreateCategory,
   DeleteCategory,
@@ -55,6 +75,9 @@ import {
   ExportData,
   GenerateShortcutsFromScan,
   AddManualShortcut,
+  AddSystemCommands,
+  AddWebSearch,
+  GetAISettings,
   GetAutoStart,
   GetBrokenShortcuts,
   GetCategories,
@@ -65,15 +88,25 @@ import {
   GetShortcutTarget,
   ImportData,
   ImportDroppedFiles,
+  LaunchCategory,
   LaunchShortcut,
   LaunchShortcutAsAdmin,
   ListBackups,
   ListShortcuts,
+  ListWebSearches,
+  ListOpenWindows,
   LogFrontend,
   MoveCategory,
   OpenBackupsDir,
   OpenFileLocation,
+  OpenConfigDir,
   OpenLogsDir,
+  OpenURL,
+  OpenPath,
+  RunCommand,
+  SearchFiles,
+  ActivateWindow,
+  PauseHotkeys,
   PreviewOutputShortcuts,
   RemoveDuplicateShortcuts,
   RenameCategory,
@@ -82,17 +115,29 @@ import {
   ResolveOutputPath,
   ReorderShortcuts,
   RestoreBackup,
+  SaveAISettings,
   SaveOutputPath,
   SaveSettingsBundle,
   ScanPrograms,
   SetAlwaysOnTop,
   SetAutoStart,
+  SetWindowTheme,
   UndoDeleteShortcut,
+  SetShortcutHotkey,
   SetShortcutPinned,
+  SystemCommands,
   TargetExists,
+  TestAISettings,
+  UpdateShortcutAliases,
   UpdateShortcutCategory,
   UpdateShortcutName,
   UpdateShortcutTarget,
+  OpenOutputDir,
+  PickOutputFolder,
+  PickShortcutFile,
+  RevealPath,
+  GetDataStats,
+  UndoDeleteShortcuts,
   VacuumDatabase,
 } from "../wailsjs/go/main/App";
 
@@ -133,8 +178,21 @@ const ACTION_ICONS = {
   PinOff,
   Layers,
   Tag,
+  Bot,
+  BrainCircuit,
+  Cable,
+  Eye,
+  Plug,
   Trash2,
   X,
+  Keyboard,
+  Calculator,
+  Globe,
+  Terminal,
+  Ruler,
+  FolderSearch,
+  SearchX,
+  AppWindow,
 };
 
 const SETTINGS_VIEWS = [
@@ -143,15 +201,19 @@ const SETTINGS_VIEWS = [
   ["output", "生成路径", "file-output"],
   ["dedup", "清理去重", "copy-check"],
   ["rules", "扫描规则", "sliders-horizontal"],
+  ["ai", "AI 模型", "bot"],
   ["data", "数据管理", "database"],
   ["about", "关于", "info"],
 ];
 
 const state = {
   view: "quick",
+  // 「AI 模型」页：后端从不回传密钥本身，只有有没有、尾号是什么。
+  ai: { baseUrl: "", model: "", hasKey: false, keyHint: "" },
   shortcuts: [],
   categories: ["全部", "默认"],
   categoryCounts: {},
+  sections: [],
   overview: null,
   settings: null,
   scanResults: [],
@@ -177,24 +239,86 @@ const state = {
   themeSetting: "light",
   hideOnBlur: false,
   closeAction: "exit",
+  minimizeAction: "taskbar",
+  hotkeyEnabled: true,
   tableQuery: "",
+  tablePage: 1,
   dedupBusy: false,
   autostart: false,
   alwaysOnTop: false,
   broken: null,
+  brokenScanning: false,
   backups: [],
   searchHistory: [],
   rowSelection: new Set(),
   dragId: null,
   includeStartMenu: true,
   includeUWP: false,
+  scanFilter: "",
+  dataStats: null,
   // 运行期集合：折叠的去重组、正在启动的条目。
   dedupCollapsed: new Set(),
+  dedupChecked: new Set(),
   launching: new Set(),
+  // 「输入即搜」缓冲是否正接管搜索词：接管期间继续追加字母，否则首个字母替换旧搜索词。
+  bufferOwnsQuery: false,
   toastAction: null,
+  // 原生对话框 / UAC 提示抢走焦点期间，失焦自动隐藏必须让路。
+  nativeDialogOpen: false,
+  // 启动过应用后置位：窗口重新获得焦点时再刷新「最近使用」顺序，
+  // 避免图标在用户鼠标下方挪位（连点第二下会点到别的应用）。
+  launchDirty: false,
+  // 系统命令库（关机、锁屏、任务管理器……）：「添加系统命令」对话框和执行前的确认提示都从这里取定义。
+  systemCommands: [],
+  systemCommandsById: {},
+  // 「已运行则切到窗口」：再启动已经开着的程序时切到它的窗口，而不是再开一个。
+  focusRunning: false,
+  // 呼出位置：remember / cursor / center（见后端 popupWindowPosition）。
+  popupPosition: "remember",
+  hideLabels: false,
+  searchEngine: "bing",
+  // 关键字搜索：网址带 {q} 的网页快捷方式（「添加网页搜索」加的），别名就是它的关键字。
+  webSearches: [],
+  // 文件搜索（Everything）不可用的时刻：到这一刻为止不再去问它（毫秒时间戳，0 表示可用）。
+  fileSearchUnavailableUntil: 0,
+  fileSearchNote: "",
 };
 
 // 搜索历史存 localStorage，换数据库也不丢。
+
+// 扫描/去重结果经 sessionStorage 在切页与重启间保留（会话级，关窗即清）。
+const scanCacheKey = "ggdesk_scan_results_session";
+const dedupCacheKey = "ggdesk_dedup_groups_session";
+function persistScanSession() {
+  try { sessionStorage.setItem(scanCacheKey, JSON.stringify(state.scanResults)); } catch (_) {}
+}
+function restoreScanSession() {
+  if (state.scanResults.length) return;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(scanCacheKey) || "[]");
+    if (Array.isArray(cached) && cached.length) state.scanResults = cached;
+  } catch (_) {}
+}
+function persistDedupSession() {
+  try { sessionStorage.setItem(dedupCacheKey, JSON.stringify(state.dedupGroups)); } catch (_) {}
+}
+function restoreDedupSession() {
+  if (state.dedupGroups.length) return;
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(dedupCacheKey) || "[]");
+    if (Array.isArray(cached) && cached.length) state.dedupGroups = cached;
+  } catch (_) {}
+}
+
+// 去重页的勾选只认 state：默认按建议勾选待清理项，渲染、计数、按钮状态都从它来。
+function resetDedupChecked() {
+  state.dedupChecked = new Set(
+    state.dedupGroups.flatMap((group) => group.items)
+      .filter((item) => !item.keep)
+      .map((item) => Number(item.id)),
+  );
+}
+
 const searchHistoryKey = "ggdesk_search_history";
 try {
   state.searchHistory = JSON.parse(localStorage.getItem(searchHistoryKey) || "[]");
@@ -234,6 +358,42 @@ function resolveTheme(setting) {
 function applyTheme(resolved) {
   state.theme = resolved;
   document.documentElement.dataset.theme = resolved;
+  // 玻璃窗体的底色由系统绘制，得单独通知它跟着应用内的外观走；
+  // 页面刚加载、后端还没就绪时这次调用会落空，启动时后端会按保存的设置自己补上。
+  try {
+    SetWindowTheme(state.themeSetting);
+  } catch (_) {
+    // 就绪前调用失败不影响页面主题。
+  }
+}
+
+// 主题 / 图标尺寸在后端设置回来之前先用本地副本，消除首屏闪白和网格跳动。
+const earlyThemeKey = "ggdesk_theme";
+const earlyIconSizeKey = "ggdesk_icon_size";
+
+function restoreEarlyPreferences() {
+  try {
+    const saved = localStorage.getItem(earlyThemeKey);
+    state.themeSetting = ["light", "dark", "system"].includes(saved) ? saved : "light";
+  } catch (_) {
+    state.themeSetting = "light";
+  }
+  applyTheme(resolveTheme(state.themeSetting));
+  try {
+    const size = Number(localStorage.getItem(earlyIconSizeKey));
+    if (Number.isFinite(size)) state.iconSize = Math.max(36, Math.min(64, size));
+  } catch (_) {
+    // 读不到就用默认值。
+  }
+}
+
+function rememberEarlyPreferences() {
+  try {
+    localStorage.setItem(earlyThemeKey, state.themeSetting);
+    localStorage.setItem(earlyIconSizeKey, String(state.iconSize));
+  } catch (_) {
+    // 隐私模式等场景写不进去就算了。
+  }
 }
 
 let iconObserver = null;
@@ -242,8 +402,24 @@ const iconQueued = new Set();
 const iconLoading = new Set();
 let iconPumpRunning = false;
 
+// 液态玻璃：一块会滑动的「透镜」垫在悬停或键盘选中的图标下面。
+// boot() 在模块求值期间就会同步触发首次渲染，所以这几项必须先于它声明。
+let lensTile = null;            // 透镜此刻罩着的图标
+let lensFollowsPointer = false; // 鼠标最后动过就跟着悬停走，否则跟着键盘选中项走
+const tileLens = document.createElement("div");
+tileLens.className = "tile-lens";
+tileLens.setAttribute("aria-hidden", "true");
+
+// 玻璃提示层（实现在后面的「玻璃提示层」一节）：同样在首次渲染里挂到 body 上，先于 boot() 声明。
+const glassTip = document.createElement("div");
+glassTip.className = "glass-tip";
+glassTip.setAttribute("role", "tooltip");
+let glassTipTarget = null;
+let glassTipTimer = 0;
+
 const app = document.querySelector("#app");
-document.documentElement.dataset.theme = "light";
+// 首屏就把主题和图标尺寸恢复成上次的值：等后端设置回来再切，深色用户会先闪一下白。
+restoreEarlyPreferences();
 applyLauncherSize();
 
 boot();
@@ -266,6 +442,38 @@ window.addEventListener("unhandledrejection", (event) => reportFrontendError(eve
 async function boot() {
   renderShell();
   await refreshAll();
+  maybeShowWelcome();
+}
+
+// 搜索框住在标题栏正中（左侧品牌与右侧按钮之间），所以在这里按 state 生成，而不是跟首页视图一起重绘：
+// 打字过程中只刷新结果网格，输入框、光标和输入法的组字状态都不会被打断。
+function searchBoxMarkup() {
+  return `
+    <div class="launcher-search ${state.query ? "has-value" : ""}" role="search">
+      <i class="launcher-search-icon" data-lucide="search"></i>
+      <input id="searchBox" autocomplete="off" spellcheck="false" value="${esc(state.query)}" placeholder="搜索应用，支持拼音" aria-label="搜索快捷方式" title="直接打字即可搜索：中文名可打拼音（如 wx 找微信）；点击这里则用输入法输入。> 运行命令，? 找文件，@ 切换窗口；关键字加内容直接在网站里搜索">
+      ${state.query ? `<button id="clearSearch" class="search-clear" title="清空搜索" aria-label="清空搜索"><i data-lucide="x"></i></button>` : ""}
+      ${state.searchHistory.length ? `<div class="search-history-panel" aria-label="搜索历史">
+        <div class="search-history-head">
+          <span class="search-history-label">最近搜索</span>
+          <button type="button" class="search-history-clear" id="clearSearchHistory" title="清空搜索历史" aria-label="清空搜索历史"><i data-lucide="trash-2"></i></button>
+        </div>
+        <div class="search-history-list">
+          ${state.searchHistory.map((word) => `<button type="button" class="search-history-item" data-search-history="${esc(word)}">${esc(word)}</button>`).join("")}
+        </div>
+      </div>` : ""}
+    </div>`;
+}
+
+// 品牌标识：两个 G 互扣的字母标，内联成 SVG（几何见 build/brand-logo/）。
+// 同一页里可能出现多份（标题栏 + 关于页），而重绘还会再来一遍，所以渐变的 id 每次都换成唯一的。
+let brandLogoCount = 0;
+function brandLogo(variant = "ui", className = "") {
+  const uid = `gg-brand-${++brandLogoCount}-`;
+  return BRAND_MARK[variant]
+    .replace(/id='/g, `id='${uid}`)
+    .replace(/url\(#/g, `url(#${uid}`)
+    .replace("<svg ", `<svg class="brand-logo ${className}" role="img" aria-label="GGDesk" `);
 }
 
 function renderShell() {
@@ -273,19 +481,21 @@ function renderShell() {
     <header class="titlebar">
       <div class="titlebar-left">
         <button class="titlebar-brand" data-view="quick" title="返回主页">
-          <span class="brand-glyph">G</span>
+          ${brandLogo("ui", "brand-glyph")}
           <span class="brand-name">GGDesk</span>
         </button>
+        ${state.alwaysOnTop ? `<span class="titlebar-flag" title="窗口置顶中"><i data-lucide="pin"></i></span>` : ""}
       </div>
+      ${state.view === "quick" ? `<div class="titlebar-center">${searchBoxMarkup()}</div>` : ""}
       <div class="titlebar-right">
-        <button class="titlebar-btn titlebar-settings" id="toggleTheme" title="切换深浅色" aria-label="切换深浅色"><i data-lucide="${state.theme === "dark" ? "sun" : "moon"}"></i></button>
+        <button class="titlebar-btn titlebar-settings" id="toggleTheme" title="${state.themeSetting === "system" ? "外观跟随系统（点击切换为手动）" : "切换深浅色"}" aria-label="切换深浅色"><i data-lucide="${state.themeSetting === "system" ? "monitor" : state.theme === "dark" ? "sun" : "moon"}"></i></button>
         ${state.view === "quick"
           ? `<button class="titlebar-btn titlebar-settings" data-view="settings" title="设置" aria-label="设置"><i data-lucide="settings"></i></button>`
           : `<button class="titlebar-btn titlebar-settings" data-view="quick" title="返回主页" aria-label="返回主页"><i data-lucide="arrow-left"></i></button>`}
         <span class="titlebar-divider"></span>
-        <button class="titlebar-btn win-ctrl" data-window="min" title="最小化" aria-label="最小化"><i data-lucide="minus"></i></button>
+        <button class="titlebar-btn win-ctrl" data-window="min" title="${state.minimizeAction === "tray" ? "最小化到托盘" : "最小化"}" aria-label="${state.minimizeAction === "tray" ? "最小化到托盘" : "最小化"}"><i data-lucide="minus"></i></button>
         <button class="titlebar-btn win-ctrl" data-window="max" title="最大化" aria-label="最大化"><i data-lucide="maximize-2"></i></button>
-        <button class="titlebar-btn win-ctrl close" data-window="close" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+        <button class="titlebar-btn win-ctrl close" data-window="close" title="${state.closeAction === "hide" ? "最小化到托盘" : "关闭"}" aria-label="${state.closeAction === "hide" ? "最小化到托盘" : "关闭"}"><i data-lucide="x"></i></button>
       </div>
     </header>
     <div class="body">
@@ -300,20 +510,63 @@ function renderShell() {
   if (!renderShell.bound) {
     app.addEventListener("click", handleClick);
     app.addEventListener("change", handleChange);
-    app.addEventListener("input", debounce(handleInput, 180));
+    app.addEventListener("input", debounce(handleInput, 120));
     app.addEventListener("contextmenu", handleContextMenu);
+    // 图标下的透镜：鼠标在网格里动就跟悬停走，离开网格回到键盘选中项。
+    app.addEventListener("pointermove", (event) => {
+      trackTileLensPointer(event);
+      trackToolbarSheen(event);
+    });
+    app.addEventListener("pointerover", trackTileLensPointer);
+    app.addEventListener("pointerout", releaseTileLensPointer);
+    // 热键录制框聚焦时给「按下组合键…」提示，失焦还原。
+    app.addEventListener("focusin", (event) => {
+      if (event.target?.id === "settingHotkey") {
+        event.target.placeholder = "按下组合键，例如 Ctrl+Alt+G";
+        syncHotkeyPause();
+      }
+      if (event.target?.id === "searchBox") syncSearchChrome();
+    });
+    app.addEventListener("focusout", (event) => {
+      if (event.target?.id === "settingHotkey") {
+        event.target.placeholder = "Ctrl+Alt+G";
+        // 焦点落到别处之后再看还录不录制（focusout 时 activeElement 还是旧元素）。
+        setTimeout(syncHotkeyPause, 0);
+      }
+      if (event.target?.id === "searchBox") syncSearchChrome();
+    });
+    // 切走时窗口失焦不会让录制框触发 focusout，靠窗口自己的焦点变化来暂停 / 恢复。
+    window.addEventListener("blur", syncHotkeyPause);
+    window.addEventListener("focus", syncHotkeyPause);
     app.addEventListener("dblclick", handleTitlebarDoubleClick);
-    app.addEventListener("keydown", handleKeyDown);
+    // 挂在 document 上：焦点落在 body 上（没有任何可聚焦元素）时，打字也要能触发输入即搜。
+    document.addEventListener("keydown", handleKeyDown);
     app.addEventListener("error", handleImageError, true);
     app.addEventListener("scroll", closeShortcutMenu, true);
+    // 带 title 的元素改用玻璃提示层（见 armGlassTip）；提示层挂在 body 上，不随 #app 重绘被冲掉。
+    document.body.append(glassTip);
+    app.addEventListener("pointerover", armGlassTip);
+    app.addEventListener("pointerout", disarmGlassTip);
+    app.addEventListener("pointerdown", hideGlassTip);
+    app.addEventListener("scroll", hideGlassTip, true);
     // 分类条上滚动鼠标滚轮 = 横向滚动（分类多时不用去找滚动条）。
     app.addEventListener("wheel", handleCategoryWheel, { passive: false });
     window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("resize", handleWindowResize);
     // 扫描进度由后端事件推送，只订阅一次，避免重复绑定导致重复刷新。
     if (typeof EventsOn === "function") {
       EventsOn("scan:progress", handleScanProgress);
       EventsOn("scan:results", handleScanResults);
+      // 热键唤出窗口：聚焦搜索框并刷新「最近使用」。
+      EventsOn("window:shown", handleWindowShown);
+      EventsOn("ai:classify-progress", handleAIClassifyProgress);
+        // 某条快捷方式自己的热键按下了却没启动成（目标已丢失等）：后端已把窗口叫到前台，这里补一句原因。
+        EventsOn("shortcut:launch-failed", handleHotkeyLaunchError);
+        // 托盘菜单的「设置」：叫出窗口之后直接进设置页。
+        EventsOn("app:navigate", (view) => {
+          if (typeof view === "string" && view) setView(view).catch((error) => showToast(readableError(error), "error"));
+        });
     }
     // 拖 exe/lnk 进窗口直接入库；useDropTarget=false 表示整窗都可接。
     if (typeof OnFileDrop === "function") {
@@ -336,13 +589,47 @@ async function refreshAll() {
   // 数据可能已变，批量选择里的旧 ID 直接作废。
   state.rowSelection.clear();
   try {
-    await Promise.all([loadOverview(), loadCategories(), loadSettings(), loadAutoStart()]);
+    await Promise.all([loadOverview(), loadCategories(), loadSettings(), loadAutoStart(), loadSystemCommands(), loadWebSearches()]);
     await loadShortcuts();
     state.outputPath ||= state.settings?.settings?.output_path || "";
   } catch (error) {
     state.error = readableError(error);
   }
   render();
+}
+
+// 系统命令库读不到不算故障（只是「添加系统命令」里没东西可选、执行前少一句确认文案），所以吞掉错误。
+async function loadSystemCommands() {
+  try {
+    state.systemCommands = (await SystemCommands()) || [];
+  } catch (_) {
+    state.systemCommands = [];
+  }
+  state.systemCommandsById = Object.fromEntries(state.systemCommands.map((command) => [command.id, command]));
+}
+
+// 关键字搜索列表读不到不算故障（只是「关键字 内容」的直达结果出不来），所以吞掉错误。
+async function loadWebSearches() {
+  try {
+    state.webSearches = (await ListWebSearches()) || [];
+  } catch (_) {
+    state.webSearches = [];
+  }
+}
+
+// webSearchFor 匹配「关键字 内容」：搜索词的第一段是某条关键字搜索的关键字、后面还有内容时，
+// 返回那条搜索和要搜的内容。
+function webSearchFor(query) {
+  const parsed = searchQuery(query);
+  if (!parsed) return null;
+  const entry = state.webSearches.find((item) => (item.keywords || []).some((keyword) => keyword.toLowerCase() === parsed.keyword));
+  return entry ? { entry, rest: parsed.rest } : null;
+}
+
+// 一条快捷方式对应的系统命令定义；不是系统命令时返回 null。
+function systemCommandFor(item) {
+  const id = String(item?.exePath || "").replace(/^sys:/i, "").toLowerCase();
+  return item?.sourceType === "system" ? (state.systemCommandsById[id] || null) : null;
 }
 
 async function loadAutoStart() {
@@ -380,32 +667,84 @@ async function loadSettings() {
     ? state.settings.settings.theme : "light";
   applyTheme(resolveTheme(state.themeSetting));
   state.hideOnBlur = state.settings?.settings?.hide_on_blur === "true";
+  // 扫描勾选持久化：上次扫了什么源，下次默认还是什么。
+  if (state.settings?.settings?.scan_include_start_menu !== undefined) {
+    state.includeStartMenu = state.settings.settings.scan_include_start_menu === "true";
+  }
+  if (state.settings?.settings?.scan_include_uwp !== undefined) {
+    state.includeUWP = state.settings.settings.scan_include_uwp === "true";
+  }
   state.closeAction = state.settings?.settings?.close_action === "hide" ? "hide" : "exit";
+  state.minimizeAction = state.settings?.settings?.minimize_action === "tray" ? "tray" : "taskbar";
+  // 老配置里没有这个开关，按启用算（和后端一致）。
+  state.hotkeyEnabled = state.settings?.settings?.hotkey_enabled !== "false";
   state.alwaysOnTop = state.settings?.settings?.always_on_top === "true";
   const savedIconSize = Number(state.settings?.settings?.launcher_icon_size);
   if (Number.isFinite(savedIconSize)) {
     state.iconSize = Math.max(36, Math.min(64, savedIconSize));
   }
+  state.focusRunning = state.settings?.settings?.focus_running === "true";
+  state.popupPosition = ["remember", "cursor", "center"].includes(state.settings?.settings?.hotkey_position)
+    ? state.settings.settings.hotkey_position : "remember";
+  state.hideLabels = state.settings?.settings?.launcher_hide_labels === "true";
+  state.searchEngine = SEARCH_ENGINES.some((engine) => engine.id === state.settings?.settings?.search_engine)
+    ? state.settings.settings.search_engine : SEARCH_ENGINES[0].id;
   applyLauncherSize();
+  // 记一份在本地，下次启动首屏就能用上同样的主题与密度。
+  rememberEarlyPreferences();
 }
 
-async function loadShortcuts({ preserveLayout = false } = {}) {
+async function loadShortcuts({ preserveLayout = false, anchorId = 0, quiet = false } = {}) {
   const request = ++state.shortcutRequest;
   state.loading = true;
   resetIconWork();
-  if (preserveLayout && state.view === "quick") renderLauncherResults();
+  // quiet：静默刷新，保留现有网格等新数据到了再替换（搜索、回到前台时用，不闪骨架屏）。
+  if (quiet && state.view === "quick") {
+    document.querySelector(".launcher-results")?.setAttribute("aria-busy", "true");
+  } else if (preserveLayout && state.view === "quick") renderLauncherResults();
   else render();
   try {
-    const shortcuts = await ListShortcuts({
-      category: state.selectedCategory,
-      query: state.query,
-      sortBy: state.sortBy,
-    });
+    // 带前缀的搜索（> 命令、? 文件、@ 窗口）不去查快捷方式，只出各自的直达结果。
+    const mode = searchMode(state.query);
+    const listRequest = mode.name === "plain"
+      ? ListShortcuts({
+        category: state.selectedCategory,
+        query: state.query,
+        sortBy: state.sortBy,
+      })
+      : Promise.resolve([]);
+    const extraRequest = mode.name === "files"
+      ? fileTiles(mode.rest)
+      : mode.name === "windows"
+        ? windowTiles(mode.rest)
+        : Promise.resolve(null);
+    const [rows, extra] = await Promise.all([listRequest, extraRequest]);
     if (request !== state.shortcutRequest) return;
-    state.shortcuts = shortcuts || [];
-    state.activeIndex = state.shortcuts.length
-      ? Math.max(0, Math.min(state.activeIndex, state.shortcuts.length - 1))
-      : -1;
+    // 本地一个结果都没有、又没有别的直达结果时，顺手找几个同名的文件补在后面。
+    let files = extra;
+    const query = state.query.trim();
+    if (mode.name === "plain" && !(rows || []).length && query.length >= 2
+      && !directActions(query).length && !looksLikeWebURL(query)) {
+      files = await fallbackFileTiles(query);
+      if (request !== state.shortcutRequest) return;
+    }
+    const arranged = arrangeSections(withQuickActions(rows || [], mode, files));
+    state.shortcuts = arranged.items;
+    state.sections = arranged.sections;
+    // 默认不选中任何一项：没有搜索词时高亮第一格会让人以为它被选中了。
+    if (!state.shortcuts.length) {
+      state.activeIndex = -1;
+    } else if (state.activeIndex >= state.shortcuts.length) {
+      state.activeIndex = state.shortcuts.length - 1;
+    }
+    // 锚定：pin / 移动分类 / 重命名等操作后，让选中项跟着那条记录走。
+    if (anchorId) {
+      const at = state.shortcuts.findIndex((item) => Number(item.id) === anchorId);
+      if (at >= 0) {
+        state.activeIndex = at;
+        if (preserveLayout && state.view === "quick") ensureActiveVisible();
+      }
+    }
     state.loading = false;
     if (preserveLayout && state.view === "quick") renderLauncherResults();
     else render();
@@ -435,7 +774,11 @@ function render() {
   }
   renderToast();
   drawActionIcons();
-  if (state.view === "quick" && !state.error) observeShortcutIcons(state.shortcutRequest);
+  if (state.view === "quick" && !state.error) {
+    observeShortcutIcons(state.shortcutRequest);
+    // 整页重绘会把透镜连同旧网格一起丢掉，这里重新挂回新网格。
+    positionTileLens(true);
+  }
 }
 
 function settingsHub() {
@@ -471,6 +814,7 @@ function settingsContent() {
   if (state.view === "output") return outputView();
   if (state.view === "dedup") return dedupView();
   if (state.view === "rules") return rulesView();
+  if (state.view === "ai") return aiView();
   if (state.view === "data") return dataView();
   if (state.view === "about") return aboutView();
   return shortcutSettingsView();
@@ -500,32 +844,18 @@ function quickView() {
                 ? (state.overview?.total ?? 0)
                 : (state.categoryCounts?.[category] ?? 0);
               return `
-              <button class="filter-chip ${category === state.selectedCategory ? "active" : ""}" data-category-filter="${esc(category)}" role="tab" aria-selected="${category === state.selectedCategory}" title="${esc(category)} · ${count} 个快捷方式">${category !== "全部" ? `<span class="chip-dot" style="--dot:${categoryColor(category)}"></span>` : ""}${esc(category)}</button>
+              <button class="filter-chip ${category === state.selectedCategory ? "active" : ""}${category !== "全部" && !count ? " chip-empty" : ""}" data-category-filter="${esc(category)}" role="tab" aria-selected="${category === state.selectedCategory}" title="${esc(category)} · ${count} 个快捷方式">${category !== "全部" ? `<span class="chip-dot" style="--dot:${categoryColor(category)}"></span>` : ""}${esc(category)}</button>
             `;}).join("")}
             </div>
           </div>
           <div class="launcher-actions">
-            <div class="launcher-search ${state.query ? "has-value" : ""}" role="search">
-              <i class="launcher-search-icon" data-lucide="search"></i>
-              <input id="searchBox" autocomplete="off" spellcheck="false" value="${esc(state.query)}" placeholder="搜索应用" aria-label="搜索快捷方式">
-              ${state.query ? `<button id="clearSearch" class="search-clear" title="清空搜索" aria-label="清空搜索"><i data-lucide="x"></i></button>` : ""}
-              ${state.searchHistory.length ? `<div class="search-history-panel" aria-label="搜索历史">
-                <div class="search-history-head">
-                  <span class="search-history-label">最近搜索</span>
-                  <button type="button" class="search-history-clear" id="clearSearchHistory" title="清空搜索历史" aria-label="清空搜索历史"><i data-lucide="trash-2"></i></button>
-                </div>
-                <div class="search-history-list">
-                  ${state.searchHistory.map((word) => `<button type="button" class="search-history-item" data-search-history="${esc(word)}">${esc(word)}</button>`).join("")}
-                </div>
-              </div>` : ""}
-            </div>
             <label class="launcher-sort-control" title="排序方式">
               <i data-lucide="arrow-down-up"></i>
               <select id="sortBy" class="launcher-sort" aria-label="快捷方式排序">
                 <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
                 <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
                 <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
-                <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>自定义</option>
+                <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
               </select>
               <i class="sort-chevron" data-lucide="chevron-down"></i>
             </label>
@@ -533,22 +863,315 @@ function quickView() {
         </div>
       </div>
       <div class="launcher-results" role="listbox" aria-label="快捷方式结果" aria-busy="${state.loading}">
-        ${shortcutResultsMarkup()}
+        <div class="launcher-tiles">${shortcutResultsMarkup()}</div>
       </div>
     </section>
   `;
 }
 
+// 搜索框直达的结果不是库里的条目，id 用负数和真正的快捷方式区分开：
+//   - 算式、单位换算：直接显示结果，回车 / 点击复制；
+//   - > 命令：在命令提示符里运行；
+//   - 关键字 内容：去那条关键字搜索的网站里搜；
+//   - 网址：用浏览器打开（没有协议的补 https://）；
+//   - 本地一个结果都没有：给出「用搜索引擎搜这个词」的出口（引擎在设置里选），后面补几个同名的文件；
+//   - ? 文件名 / @ 关键词：Everything 找到的文件、当前开着的窗口——它们有自己的路径，照常取图标。
+const QUICK_CALC = -3;
+const QUICK_URL = -2;
+const QUICK_SEARCH = -1;
+const QUICK_RUN = -7;
+const QUICK_UNIT = -8;
+const QUICK_NOTE = -9;
+// 临时条目（关键字搜索、文件、窗口）的 id 各自由来源算出来，范围互不重叠。
+const keywordTileId = (id) => -(1000000 + Number(id));
+const fileTileId = (index) => -(2000000 + index);
+const windowTileId = (hwnd) => -(4000000 + Number(hwnd));
+const FILE_TILES_EXPLICIT = 12;
+const FILE_TILES_FALLBACK = 6;
+const WINDOW_TILES_MAX = 60;
+const FILE_SEARCH_RETRY_MS = 60000;
+// 搜索网址里的占位符：{q}（也认 {query}、{searchTerms}、%s）。
+const SEARCH_PLACEHOLDER = /\{q\}|\{query\}|\{searchterms\}|%s/i;
+// 没有图标资源的直达结果画一个固定的符号。
+const QUICK_SYMBOLS = { calc: "calculator", unit: "ruler", run: "terminal", keyword: "search", url: "globe", search: "search" };
+
 function shortcutRow(item, index) {
   const cacheKey = iconKey(item);
   const icon = state.iconCache[cacheKey];
-  return `
-    <article class="launcher-result ${index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0" draggable="true">
-      ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
-      ${appIcon(item.name, item.category, icon, item.id)}
-      <span class="launcher-name">${state.query ? highlight(item.name, state.query) : esc(item.name)}</span>
+  const divider = item.divider ? `<div class="grid-separator"><span>${esc(item.divider)}</span></div>` : "";
+  const term = item.matchTerm === undefined ? state.query : item.matchTerm;
+  // 没有图标资源的直达结果（计算结果 / 换算 / 命令 / 联网搜索 / 提示条）画一个固定的符号，也不能拖动排序。
+  if (item.quick && !item.exePath) {
+    return `${divider}<article class="launcher-result is-quick${item.quick.kind === "note" ? " is-note" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.tooltip || item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0">
+      <div class="app-icon tone-cyan quick-icon quick-${esc(item.quick.kind)}"><i data-lucide="${item.symbol || QUICK_SYMBOLS[item.quick.kind] || "search"}"></i></div>
+      <span class="launcher-name">${term ? highlight(item.name, term, item.splitWords) : esc(item.name)}</span>
     </article>
   `;
+  }
+  const command = systemCommandFor(item);
+  // 文件、窗口的直达结果：悬停提示是完整路径。
+  const tooltip = item.quick
+    ? (item.tooltip || item.name)
+    : item.name
+      + (command ? `\n${command.hint || ""}` : shortcutTarget(item) ? `\n${shortcutTarget(item)}` : "")
+      + (item.aliases ? `\n别名：${item.aliases}` : "")
+      + (item.hotkey ? `\n热键：${item.hotkey}` : "");
+  return `
+    ${divider}<article class="launcher-result ${index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(tooltip)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0" draggable="${item.quick ? "false" : "true"}">
+      ${item.pinned ? `<span class="launcher-pin" title="已固定"><i data-lucide="pin"></i></span>` : ""}
+      ${appIcon(item.name, item.category, icon, item.id)}
+      <span class="launcher-name">${term ? highlight(item.name, term, item.splitWords) : esc(item.name)}</span>
+    </article>
+  `;
+}
+
+// searchMode 拆出搜索框里的前缀：> 命令（命令提示符）、? 文件名（Everything）、@ 关键词（切换窗口）。
+// 全角的 ＞ ？ ＠ 也认：中文输入法下打出来的就是它们。
+function searchMode(query) {
+  const match = /^\s*([>?＞？@＠])\s*(.*)$/.exec(String(query || ""));
+  if (!match) return { name: "plain", rest: "" };
+  return { name: { ">": "command", "＞": "command", "?": "files", "？": "files", "@": "windows", "＠": "windows" }[match[1]], rest: match[2].trim() };
+}
+
+// directActions 列出搜索词本身就能直接做的事（不算「本地没有结果」时补的联网搜索和文件）。
+function directActions(query) {
+  const quick = [];
+  const result = evaluateExpression(query);
+  if (result !== null) {
+    quick.push({ id: QUICK_CALC, name: `= ${withThousands(result)}`, quick: { kind: "calc", value: result } });
+  }
+  const conversion = convertUnits(query);
+  if (conversion) {
+    quick.push({ id: QUICK_UNIT, name: conversion.label, quick: { kind: "unit", value: conversion.copy } });
+  }
+  const command = commandFromQuery(query);
+  if (command) {
+    quick.push({ id: QUICK_RUN, name: command, tooltip: `在命令提示符里运行（执行完窗口不关）：${command}`, quick: { kind: "run", value: command } });
+  }
+  const search = webSearchFor(query);
+  if (search) {
+    const url = fillSearchTemplate(search.entry.url, search.rest);
+    quick.push({
+      id: keywordTileId(search.entry.id),
+      name: `在${search.entry.name}搜索“${search.rest}”`,
+      tooltip: url,
+      matchTerm: search.rest,
+      quick: { kind: "keyword", value: url, engine: search.entry.name },
+    });
+  }
+  return quick;
+}
+
+// 搜索框里以 > 开头的是要在命令提示符里运行的命令（PowerToys Run 的写法）：> ipconfig /all。
+function commandFromQuery(query) {
+  const match = /^\s*[>＞]\s*(.+?)\s*$/.exec(String(query || ""));
+  return match ? match[1] : "";
+}
+
+// withQuickActions 在搜索词是算式、单位换算、命令、关键字搜索，或者本地没有匹配项时，在最前面补上直达结果。
+// files 是文件 / 窗口两种模式的整批结果（见 fileTiles / windowTiles）或本地没结果时补的几个文件。
+function withQuickActions(items, mode = searchMode(state.query), files = null) {
+  const query = state.query.trim();
+  if (!query) return items;
+  const quick = directActions(query);
+  if (mode.name === "command") {
+    return quick.length ? [...quick, ...items] : [noteTile("接着输入要在命令提示符里运行的命令，比如 > ipconfig /all", "terminal")];
+  }
+  if (quick.length) return [...quick, ...items];
+  if (mode.name === "files" || mode.name === "windows") return files?.items || [];
+  if (!items.length) {
+    const rest = [];
+    if (looksLikeWebURL(query)) {
+      rest.push({ id: QUICK_URL, name: `打开 ${query}`, quick: { kind: "url", value: webAddress(query) } });
+    }
+    rest.push({ id: QUICK_SEARCH, name: `在${searchEngineName(state.searchEngine)}搜索“${query}”`, quick: { kind: "search", value: searchURL(state.searchEngine, query) } });
+    return [...rest, ...(files?.items || [])];
+  }
+  return items;
+}
+
+// noteTile 是结果区里的一行提示（文件搜索不可用、没有匹配的窗口）：横跨整行，点了没有反应。
+function noteTile(text, symbol = "search") {
+  return { id: QUICK_NOTE, name: text, symbol, quick: { kind: "note" } };
+}
+
+// 搜索框里的快捷操作：复制计算 / 换算结果，运行命令，用浏览器打开网址 / 去某个网站里搜，打开文件，切换窗口。
+async function runQuickAction(item) {
+  const quick = item?.quick;
+  if (!quick || quick.kind === "note") return;
+  try {
+    if (quick.kind === "calc" || quick.kind === "unit") {
+      const copied = await ClipboardSetText(quick.value);
+      showToast(copied ? `已复制 ${quick.value}` : "写入剪贴板失败", copied ? "success" : "error");
+      return;
+    }
+    if (quick.kind === "run") {
+      await RunCommand(quick.value);
+      showToast("已在命令提示符里运行");
+      await shortcutLaunched(null);
+      return;
+    }
+    if (quick.kind === "file") {
+      await OpenPath(quick.path);
+      showToast(quick.folder ? "已打开文件夹" : "已打开文件");
+      await shortcutLaunched(null);
+      return;
+    }
+    if (quick.kind === "window") {
+      await ActivateWindow(quick.hwnd);
+      await shortcutLaunched(null);
+      return;
+    }
+    await OpenURL(quick.value);
+    showToast(quick.kind === "url"
+      ? "已在浏览器中打开"
+      : quick.kind === "keyword" ? `正在用${quick.engine}搜索` : `正在用${searchEngineName(state.searchEngine)}搜索`);
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+}
+
+// 直达结果的右键菜单：打开、复制，文件还能定位；没有库里的条目那些改名、分类之类的动作。
+const QUICK_MENU_ACTIONS = ["quick-open", "quick-copy", "quick-reveal"];
+
+function renderQuickMenu(menu, item) {
+  const quick = item.quick;
+  const rows = [];
+  if (quick.kind === "file") {
+    rows.push(contextMenuButton("quick-open", "play", quick.folder ? "打开文件夹" : "打开"));
+    if (!quick.folder && !quick.drive) rows.push(contextMenuButton("quick-reveal", "folder-open", "打开文件位置"));
+    rows.push(contextMenuButton("quick-copy", "copy", "复制路径"));
+  } else if (quick.kind === "window") {
+    rows.push(contextMenuButton("quick-open", "play", "切换到这个窗口"));
+  } else if (quick.kind === "keyword" || quick.kind === "url" || quick.kind === "search") {
+    rows.push(contextMenuButton("quick-open", "play", "打开网址"));
+    rows.push(contextMenuButton("quick-copy", "copy", "复制网址"));
+  } else if (quick.kind === "run") {
+    rows.push(contextMenuButton("quick-open", "play", "运行"));
+    rows.push(contextMenuButton("quick-copy", "copy", "复制命令"));
+  } else if (quick.kind === "calc" || quick.kind === "unit") {
+    rows.push(contextMenuButton("quick-copy", "copy", "复制结果"));
+  }
+  if (!rows.length) return;
+  menu.dataset.mode = "quick";
+  menu.innerHTML = `<div class="shortcut-menu-name" title="${esc(item.tooltip || item.name)}">${esc(item.name)}</div>${rows.join("")}`;
+  showShortcutMenu(menu);
+}
+
+async function runQuickMenuAction(action, item) {
+  if (action === "quick-open") {
+    await runQuickAction(item);
+    return;
+  }
+  const quick = item.quick;
+  if (action === "quick-reveal") {
+    await RevealPath(quick.path);
+    showToast("已打开文件位置");
+    return;
+  }
+  const copied = await ClipboardSetText(quick.kind === "file" ? quick.path : quick.value);
+  showToast(copied ? "已复制" : "写入剪贴板失败", copied ? "success" : "error");
+}
+
+// fileTile 把一条文件搜索结果做成磁贴：路径交给和快捷方式同一条图标管线，回车打开。
+function fileTile(hit, index, divider) {
+  return {
+    id: fileTileId(index),
+    // 小标题只画在这一批文件的第一个前面。
+    divider: index === 0 ? divider : "",
+    name: hit.name,
+    exePath: hit.full,
+    sourceType: "file",
+    category: hit.isFolder ? "文件夹" : "",
+    tooltip: hit.full,
+    splitWords: true,
+    quick: { kind: "file", path: hit.full, folder: hit.isFolder, drive: hit.isDrive },
+  };
+}
+
+// fileDividerLabel 是文件结果上方的小标题；匹配到的比列出来的多时说一声。
+function fileDividerLabel(result, shown) {
+  return result?.total > shown ? `文件（共 ${result.total} 个，显示最贴近的 ${shown} 个）` : "文件";
+}
+
+// rememberFileSearchUnavailable 记下「Everything 用不了」，一分钟内不再去问它——
+// 不然它没开的时候每敲一个字母都要白等一次。
+function rememberFileSearchUnavailable(error) {
+  state.fileSearchUnavailableUntil = Date.now() + FILE_SEARCH_RETRY_MS;
+  state.fileSearchNote = `文件搜索不可用：${readableError(error)}`;
+}
+
+// fileTiles 是「? 文件名」的整批结果：只找文件。
+async function fileTiles(term) {
+  if (!term) {
+    return { kind: "files", items: [noteTile("接着输入文件名：空格分开多个词，* 是通配符，也可以直接用 Everything 的语法", "search")] };
+  }
+  if (Date.now() < state.fileSearchUnavailableUntil) {
+    return { kind: "files", items: [noteTile(state.fileSearchNote, "folder-search")] };
+  }
+  try {
+    const result = await SearchFiles(term, FILE_TILES_EXPLICIT);
+    if (!result?.items?.length) {
+      return { kind: "files", items: [noteTile(`没有找到名称包含“${term}”的文件`, "search-x")] };
+    }
+    return { kind: "files", items: result.items.map((hit, index) => fileTile(hit, index, fileDividerLabel(result, FILE_TILES_EXPLICIT))) };
+  } catch (error) {
+    rememberFileSearchUnavailable(error);
+    return { kind: "files", items: [noteTile(state.fileSearchNote, "folder-search")] };
+  }
+}
+
+// fallbackFileTiles 是本地一个结果都没有时补的几个同名文件；找不到、Everything 不可用时返回 null（不出任何东西）。
+async function fallbackFileTiles(query) {
+  if (Date.now() < state.fileSearchUnavailableUntil) return null;
+  try {
+    const result = await SearchFiles(query, FILE_TILES_FALLBACK);
+    if (!result?.items?.length) return null;
+    return { kind: "files", items: result.items.map((hit, index) => fileTile(hit, index, fileDividerLabel(result, FILE_TILES_FALLBACK))) };
+  } catch (error) {
+    rememberFileSearchUnavailable(error);
+    return null;
+  }
+}
+
+// windowTiles 是「@ 关键词」的整批结果：开着的窗口（和 Alt+Tab 一致，最靠前的在前），
+// 接着输入的词在窗口标题和程序名里筛。
+async function windowTiles(rest) {
+  let windows = [];
+  try {
+    windows = (await ListOpenWindows()) || [];
+  } catch (error) {
+    return { kind: "windows", items: [noteTile(`读取窗口列表失败：${readableError(error)}`, "app-window")] };
+  }
+  const words = rest.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = windows.filter((win) => {
+    const haystack = `${win.title} ${(win.exe || "").split(/[\\/]+/).pop() || ""}`.toLowerCase();
+    return words.every((word) => haystack.includes(word));
+  });
+  if (!matches.length) {
+    return { kind: "windows", items: [noteTile(windows.length ? `没有标题或程序名包含“${rest}”的窗口` : "没有可以切换过去的窗口", "app-window")] };
+  }
+  return {
+    kind: "windows",
+    items: matches.slice(0, WINDOW_TILES_MAX).map((win) => ({
+      id: windowTileId(win.hwnd),
+      name: win.title,
+      exePath: win.exe,
+      sourceType: "window",
+      tooltip: [win.title, win.exe].filter(Boolean).join("\n"),
+      splitWords: true,
+      quick: { kind: "window", hwnd: win.hwnd },
+    })),
+  };
+}
+
+// 输入即搜的缓冲模式不放空格进来（空格留给「启动」）；但带前缀的搜索（> 命令、? 文件、@ 窗口）和
+// 「关键字 内容」中间少不了空格：这些情况下照常接住。
+function bufferAllowsSpace(query) {
+  const trimmed = String(query || "").trimStart();
+  if (/^[>?＞？@＠]/.test(trimmed)) return true;
+  const first = (trimmed.split(/\s+/)[0] || "").toLowerCase();
+  return Boolean(first) && state.webSearches.some((entry) => (entry.keywords || []).includes(first));
 }
 
 // 分类颜色：同名固定同一色相，任意自定义分类都有稳定的识别色。
@@ -563,18 +1186,48 @@ function categoryColor(category) {
 
 function shortcutResultsMarkup() {
   if (state.loading) return loadingRows();
-  // 搜索或筛选时给出计数反馈，空态提示里不再重复。
+  // 搜索或筛选时给出计数反馈 + 一键清除；空态提示里不再重复。
   const counting = (state.query || state.selectedCategory !== "全部")
-    && state.shortcuts.length ? `<div class="results-count" role="status">${state.query ? `“${esc(state.query)}” · ` : ""}${state.selectedCategory === "全部" ? "" : `${esc(state.selectedCategory)} · `}${state.shortcuts.length} 个结果</div>` : "";
-  const rows = state.shortcuts.map(shortcutRow);
-  // 置顶组单独成段：组前标「已固定」，其余部分标「全部」。
-  // 之前把分隔插在置顶组之后，等于给普通应用打上了「已固定」的标签。
-  const pinnedCount = state.shortcuts.filter((item) => item.pinned).length;
-  if (pinnedCount && pinnedCount < state.shortcuts.length) {
-    rows.splice(pinnedCount, 0, `<div class="grid-separator"><span>其他</span></div>`);
-    rows.unshift(`<div class="grid-separator"><span>已固定</span></div>`);
+    && state.shortcuts.length ? `<div class="results-count" role="status">${state.query ? `“${esc(state.query)}” · ` : ""}${state.selectedCategory === "全部" ? "" : `${esc(state.selectedCategory)} · `}${state.shortcuts.length} 个结果<button type="button" class="results-clear" id="resetFilters" title="清除搜索与筛选"><i data-lucide="x"></i><span>清除</span></button></div>` : "";
+  const sections = state.sections || [];
+  if (!sections.length) {
+    return counting + (state.shortcuts.map(shortcutRow).join("") || noResults());
   }
-  return counting + (rows.join("") || noResults());
+  // 只有一个分区时不画分隔条，避免满屏标签。
+  const labelled = sections.length > 1;
+  const parts = [];
+  let cursor = 0;
+  for (const section of sections) {
+    if (labelled) parts.push(`<div class="grid-separator"><span>${esc(section.label)}</span></div>`);
+    for (let i = 0; i < section.count; i += 1) {
+      parts.push(shortcutRow(state.shortcuts[cursor], cursor));
+      cursor += 1;
+    }
+  }
+  return counting + (parts.join("") || noResults());
+}
+
+// arrangeSections 把列表排成「最近使用 / 已固定 / 其他」三段。
+// 重排的是数组本身，这样 data-index、键盘导航和启动取到的都是同一个元素。
+function arrangeSections(items) {
+  const filtering = Boolean(state.query) || state.selectedCategory !== "全部";
+  if (filtering || items.length < 2) {
+    return { items, sections: items.length ? [{ label: "全部", count: items.length }] : [] };
+  }
+  const pinned = items.filter((item) => item.pinned);
+  const pinnedIds = new Set(pinned.map((item) => String(item.id)));
+  const recent = items
+    .filter((item) => !pinnedIds.has(String(item.id)) && item.lastRunAt)
+    .sort((a, b) => String(b.lastRunAt).localeCompare(String(a.lastRunAt)))
+    .slice(0, 8);
+  const recentIds = new Set(recent.map((item) => String(item.id)));
+  const rest = items.filter((item) => !pinnedIds.has(String(item.id)) && !recentIds.has(String(item.id)));
+
+  const sections = [];
+  if (recent.length) sections.push({ label: "最近使用", count: recent.length });
+  if (pinned.length) sections.push({ label: "已固定", count: pinned.length });
+  if (rest.length) sections.push({ label: "其他", count: rest.length });
+  return { items: [...recent, ...pinned, ...rest], sections };
 }
 
 function loadingRows() {
@@ -583,9 +1236,9 @@ function loadingRows() {
 
 function noResults() {
   if (!state.shortcuts.length && !state.query && state.selectedCategory === "全部") {
-    return `<div class="empty empty-welcome"><div class="empty-symbol"><i data-lucide="layout-grid"></i></div><strong>还没有快捷方式</strong><span>从设置中的扫描程序添加应用</span><button class="ghost" data-settings-view="scan"><i data-lucide="scan-search"></i><span>开始扫描</span></button></div>`;
+    return `<div class="empty empty-welcome"><div class="empty-symbol"><i data-lucide="layout-grid"></i></div><strong>还没有快捷方式</strong><span>从设置中的扫描程序添加应用</span><button class="ghost" data-settings-view="scan"><i data-lucide="scan-search"></i><span>开始扫描</span></button><button class="ghost" id="empty-manual-add"><i data-lucide="plus"></i><span>手动添加</span></button><button class="ghost" id="empty-system-add"><i data-lucide="settings"></i><span>添加系统命令</span></button></div>`;
   }
-  return `<div class="empty empty-search"><div class="empty-symbol"><i data-lucide="search"></i></div><strong>没有找到匹配项</strong><span>试试其他名称，或清空筛选条件</span><button class="ghost" id="resetFilters"><i data-lucide="refresh-cw"></i><span>清除筛选</span></button></div>`;
+  return `<div class="empty empty-search"><div class="empty-symbol"><i data-lucide="search"></i></div><strong>没有找到匹配项</strong><span>${state.query ? "换个名字试试；中文名可直接打拼音（如 wx 找微信），也可点击搜索框用输入法输入" : "试试其他名称，或清空筛选条件"}</span><button class="ghost" id="resetFilters"><i data-lucide="refresh-cw"></i><span>清除筛选</span></button></div>`;
 }
 
 function shortcutSettingsView() {
@@ -601,13 +1254,13 @@ function shortcutSettingsView() {
               <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
               <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
               <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
-              <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>自定义</option>
+              <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
             </select>
           </label>
           <label>启动
             <select id="settingStartMode">
               <option value="normal" ${state.settings?.settings?.start_minimized !== "true" ? "selected" : ""}>显示主窗口</option>
-              <option value="minimized" ${state.settings?.settings?.start_minimized === "true" ? "selected" : ""}>后台待命（热键唤出）</option>
+              <option value="minimized" ${state.settings?.settings?.start_minimized === "true" ? "selected" : ""}>后台待命（热键或托盘图标唤出）</option>
             </select>
           </label>
           <label class="checkline rule-toggle setting-toggle" title="登录 Windows 后自动运行 GGDesk">
@@ -623,7 +1276,7 @@ function shortcutSettingsView() {
               <option value="system" ${state.themeSetting === "system" ? "selected" : ""}>跟随系统</option>
             </select>
           </label>
-          <label class="checkline rule-toggle setting-toggle" title="切到其他窗口时自动收起，热键唤回">
+          <label class="checkline rule-toggle setting-toggle" title="切到其他窗口时自动收起，热键或托盘图标唤回">
             <input id="settingHideOnBlur" type="checkbox" ${state.hideOnBlur ? "checked" : ""}> <span>失焦时自动隐藏窗口</span>
           </label>
           <label class="checkline rule-toggle setting-toggle" title="GGDesk 始终显示在其他窗口之上">
@@ -632,12 +1285,42 @@ function shortcutSettingsView() {
           <label>关闭按钮行为
             <select id="settingCloseAction">
               <option value="exit" ${state.closeAction === "exit" ? "selected" : ""}>退出程序</option>
-              <option value="hide" ${state.closeAction === "hide" ? "selected" : ""}>隐藏到后台（热键唤回）</option>
+              <option value="hide" ${state.closeAction === "hide" ? "selected" : ""}>最小化到托盘</option>
             </select>
+            <small class="field-hint" id="closeActionHint">${closeActionHintText()}</small>
+          </label>
+          <label title="最小化按钮把窗口收到哪里">最小化按钮
+            <select id="settingMinimizeAction">
+              <option value="taskbar" ${state.minimizeAction === "taskbar" ? "selected" : ""}>缩到任务栏</option>
+              <option value="tray" ${state.minimizeAction === "tray" ? "selected" : ""}>收进托盘</option>
+            </select>
+          </label>
+          <label title="热键或托盘图标把窗口叫出来时，它落在哪块屏幕">唤出位置
+            <select id="settingPopupPosition">
+              <option value="remember" ${state.popupPosition === "remember" ? "selected" : ""}>上次的位置</option>
+              <option value="cursor" ${state.popupPosition === "cursor" ? "selected" : ""}>鼠标所在屏幕的正中</option>
+              <option value="center" ${state.popupPosition === "center" ? "selected" : ""}>主屏幕的正中</option>
+            </select>
+            <small class="field-hint" id="popupPositionHint">${popupPositionHintText()}</small>
+          </label>
+          <label title="搜索框里没有匹配项时，用哪个引擎联网搜索">联网搜索引擎
+            <select id="settingSearchEngine">
+              ${SEARCH_ENGINES.map((engine) => `<option value="${engine.id}" ${state.searchEngine === engine.id ? "selected" : ""}>${engine.name}</option>`).join("")}
+            </select>
+            <small class="field-hint">本地搜不到时，结果区会出现「用这个引擎搜索」；直接输入网址回车即打开，输入算式直接出结果。</small>
+          </label>
+          <label class="checkline rule-toggle setting-toggle" title="启动一个已经开着窗口的程序时，切到它的窗口，不再开第二个">
+            <input id="settingFocusRunning" type="checkbox" ${state.focusRunning ? "checked" : ""}> <span>已运行时切到它的窗口</span>
+          </label>
+          <label class="checkline rule-toggle setting-toggle" title="启动页只显示图标，不显示名称（名称仍在悬停提示里）">
+            <input id="settingHideLabels" type="checkbox" ${state.hideLabels ? "checked" : ""}> <span>只显示图标，不显示名称</span>
           </label>
           <label>全局热键
             <input id="settingHotkey" value="${esc(state.settings?.settings?.hotkey || "Ctrl+Alt+G")}" placeholder="Ctrl+Alt+G" autocomplete="off" spellcheck="false">
-            <small class="field-hint">在任何程序里按下即可唤出 GGDesk。格式如 Ctrl+Alt+G、Ctrl+Shift+F1，改完回车生效。</small>
+            <small class="field-hint" id="hotkeyHint">${hotkeyHintText()}</small>
+          </label>
+          <label class="checkline rule-toggle setting-toggle" title="停用后这个组合键不再唤出 GGDesk；窗口在后台时可以点托盘图标唤回">
+            <input id="settingHotkeyEnabled" type="checkbox" ${state.hotkeyEnabled ? "checked" : ""}> <span>启用全局热键</span>
           </label>
         </div>
       </div>
@@ -645,7 +1328,12 @@ function shortcutSettingsView() {
         <div class="panel-heading"><span class="panel-icon"><i data-lucide="tag"></i></span><div><h2>分类管理</h2><p>用分类把常用工具分成清晰的工作区。</p></div></div>
         <div class="stack">
           <label>选择分类
-            <select id="categoryManage">${options(categories, categories[0] || "默认")}</select>
+            <select id="categoryManage" title="${(() => {
+              const current = categories[0] || "默认";
+              const count = state.categoryCounts?.[current] ?? 0;
+              return `${current} · ${count} 个快捷方式`;
+            })()}">${options(categories, categories[0] || "默认")}</select>
+            <small class="field-hint" id="categoryManageHint"></small>
           </label>
           <div class="button-row">
             <button class="ghost compact" data-category-move="-1" title="上移"><i data-lucide="chevron-up"></i><span>上移</span></button>
@@ -662,26 +1350,62 @@ function shortcutSettingsView() {
     </section>
     <section class="panel">
       <div class="panel-heading"><span class="panel-icon"><i data-lucide="sparkles"></i></span><div><h2>智能整理</h2><p>根据名称和目标路径为快捷方式匹配合适的分类。</p></div><button class="primary" id="autoClassify"><i data-lucide="sparkles"></i><span>一键智能分类</span></button></div>
+      <div class="ai-classify-row">
+        <span class="field-hint">关键词规则认不出来的，交给「AI 模型」页里配置的模型。</span>
+        <button class="ghost compact" id="aiClassify" data-view="ai" title="AI 智能分类"><i data-lucide="brain-circuit"></i><span>AI 智能分类</span></button>
+      </div>
       <input id="tableFilter" class="table-filter" value="${esc(state.tableQuery)}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false">
       <div id="shortcutTableBody">${shortcutTable(categories)}</div>
     </section>
   `;
 }
 
-function shortcutTable(categories) {
+// 快捷方式大表分页：一次只把当前页的行放进 DOM。整张建下来的话（本机 275 行、每行一个带十几个选项的下拉框，
+// 共三千多个选项）光布局就要两百多毫秒，点进设置中心会卡住小半秒。
+const TABLE_PAGE_SIZE = 50;
+
+function filteredTableRows() {
   const keyword = state.tableQuery.trim().toLowerCase();
-  const visible = keyword
-    ? state.shortcuts.filter((item) =>
-        `${item.name}\n${item.category || ""}\n${item.exePath || ""}\n${item.lnkPath || ""}`.toLowerCase().includes(keyword))
-    : state.shortcuts;
-  const rows = visible.map((item) => `
+  const real = state.shortcuts.filter((item) => !item.quick);
+  return keyword
+    ? real.filter((item) =>
+        `${item.name}\n${item.category || ""}\n${item.exePath || ""}\n${item.lnkPath || ""}\n${item.aliases || ""}`.toLowerCase().includes(keyword))
+    : real;
+}
+
+// 翻页条：表格上下各一条。上面的免得翻一页还要来回滚动，下面的免得翻完停在页尾。
+function tablePager(pages, position) {
+  if (pages < 2) return "";
+  return `
+    <nav class="table-pager ${position}" aria-label="快捷方式列表翻页">
+      <button type="button" class="ghost compact" data-table-page="-1" ${state.tablePage <= 1 ? "disabled" : ""}><i data-lucide="chevron-left"></i><span>上一页</span></button>
+      <span class="table-page-info">第 ${state.tablePage} / ${pages} 页</span>
+      <button type="button" class="ghost compact" data-table-page="1" ${state.tablePage >= pages ? "disabled" : ""}><span>下一页</span><i data-lucide="chevron-right"></i></button>
+    </nav>
+  `;
+}
+
+function renderShortcutTable() {
+  const body = document.querySelector("#shortcutTableBody");
+  if (!body) return;
+  body.innerHTML = shortcutTable(state.categories.filter((item) => item !== "全部"));
+  drawActionIcons();
+}
+
+function shortcutTable(categories) {
+  const visible = filteredTableRows();
+  const pages = Math.max(1, Math.ceil(visible.length / TABLE_PAGE_SIZE));
+  // 条目变少（删了、换了筛选）时把页码夹回范围内，别停在一页空的。
+  state.tablePage = Math.min(Math.max(1, state.tablePage), pages);
+  const start = (state.tablePage - 1) * TABLE_PAGE_SIZE;
+  const rows = visible.slice(start, start + TABLE_PAGE_SIZE).map((item) => `
     <tr class="${state.rowSelection.has(Number(item.id)) ? "is-selected" : ""}">
       <td class="cell-select"><input type="checkbox" class="row-select" data-id="${item.id}" ${state.rowSelection.has(Number(item.id)) ? "checked" : ""} aria-label="选择 ${esc(item.name)}"></td>
-      <td>${esc(item.name)}</td>
+      <td class="name-cell" title="${esc(item.name)}">${esc(item.name)}</td>
       <td><select class="row-category" data-id="${item.id}">${options(categories, item.category || "默认")}</select></td>
       <td>${esc(sourceLabel(item.sourceType))}</td>
       <td>${item.runCount}</td>
-      <td class="path-cell" title="${esc(item.exePath || item.lnkPath)}">${esc(item.exePath || item.lnkPath)}</td>
+      <td class="path-cell" title="${esc(systemCommandFor(item)?.hint || item.exePath || item.lnkPath)}">${esc(systemCommandFor(item) ? systemCommandFor(item).hint || "" : item.exePath || item.lnkPath)}</td>
       <td class="cell-action"><button class="danger compact" data-action="delete" data-id="${item.id}">移除</button></td>
     </tr>
   `).join("");
@@ -693,8 +1417,10 @@ function shortcutTable(categories) {
       <select id="batchCategory" ${selectedCount ? "" : "disabled"}><option value="">移动到分类…</option>${options(categories, "")}</select>
       <button class="ghost compact" id="batchMove" ${selectedCount ? "" : "disabled"}><i data-lucide="folder-input"></i><span>应用移动</span></button>
       <button class="danger compact" id="batchDelete" ${selectedCount ? "" : "disabled"}><i data-lucide="trash-2"></i><span>批量移除</span></button>
+      ${tablePager(pages, "table-pager-top")}
     </div>
-    ${table(["", "名称", "分类", "来源", "次数", "路径", "操作"], rows || `<tr><td colspan="7" class="table-empty">${keyword ? "没有匹配的快捷方式" : "暂无快捷方式"}</td></tr>`)}
+    ${table(["", "名称", "分类", "来源", "次数", ["路径", "path-cell"], "操作"], rows || `<tr><td colspan="7" class="table-empty">${state.tableQuery.trim() ? "没有匹配的快捷方式" : "暂无快捷方式"}</td></tr>`, "shortcut-table")}
+    ${tablePager(pages, "table-pager-end")}
   `;
 }
 
@@ -716,7 +1442,9 @@ function scanView() {
         <button class="ghost compact" id="stopScan" ${state.scanStopping ? "disabled" : ""}>${state.scanStopping ? "停止中" : "停止"}</button>
       </div>` : ""}
       <div class="scan-results-heading">
-        <div><h2>发现结果</h2><span id="scanResultCount" aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span></div>
+        <div><h2>发现结果</h2><span id="scanResultCount" aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span>
+          ${state.scanResults.length ? `<input id="scanFilter" class="table-filter" value="${esc(state.scanFilter || "")}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false">` : ""}
+        </div>
         <div class="scan-result-actions">
           <button class="ghost compact" data-scan-select-all ${state.scanResults.length ? "" : "disabled"}><i data-lucide="check-circle-2"></i><span>全选新增</span></button>
           <button class="ghost compact" data-scan-clear ${state.scanResults.length ? "" : "disabled"}><i data-lucide="x"></i><span>清空</span></button>
@@ -751,8 +1479,8 @@ function scanTable() {
     </div>`;
   }
   return `<div class="scan-list" role="list" aria-label="扫描发现结果">
-    ${state.scanResults.map((item, index) => `
-      <article class="scan-result-item ${item.selected ? "is-selected" : ""}" role="listitem">
+    ${scanRows().map(({ item, index }) => `
+      <article class="scan-result-item ${item.selected ? "is-selected" : ""}" role="listitem" data-scan-index="${index}">
         <label class="scan-check" title="选择 ${esc(item.name)}">
           <input type="checkbox" data-scan-index="${index}" ${item.selected ? "checked" : ""} aria-label="选择 ${esc(item.name)}">
           <span class="checkmark"><i data-lucide="check"></i></span>
@@ -773,6 +1501,16 @@ function scanTable() {
   </div>`;
 }
 
+// scanRows 应用本地过滤（R71），同时携带原始下标——
+// 勾选、候选切换都按 state.scanResults 的下标工作，过滤只影响显示。
+function scanRows() {
+  const keyword = String(state.scanFilter || "").trim().toLowerCase();
+  const pairs = state.scanResults.map((item, index) => ({ item, index }));
+  if (!keyword) return pairs;
+  return pairs.filter(({ item }) =>
+    `${item.name}\n${item.category || ""}\n${scanPathLabel(item)}`.toLowerCase().includes(keyword));
+}
+
 function outputView() {
   return `
     ${header("生成路径", "设置 .lnk 输出目录，并预览当前目录已有快捷方式。")}
@@ -782,6 +1520,7 @@ function outputView() {
           <input id="outputPathInput" value="${esc(state.outputPath)}" placeholder="留空则使用桌面 MyTestShortcuts">
         </label>
         <button class="ghost" id="outputResolve"><i data-lucide="folder-open"></i><span>使用默认路径</span></button>
+        <button class="ghost" id="pickOutputFolder"><i data-lucide="folder-input"></i><span>浏览…</span></button>
         <button class="ghost" id="outputPreviewBtn"><i data-lucide="refresh-cw"></i><span>刷新预览</span></button>
         <button class="primary" id="outputSave"><i data-lucide="check"></i><span>保存</span></button>
       </div>
@@ -815,6 +1554,44 @@ function outputPreviewMarkup() {
   `;
 }
 
+function aiView() {
+  const ai = state.ai;
+  const configured = Boolean(ai.baseUrl && ai.model);
+  return `
+    ${header("AI 模型", "接一个大模型，让分类不再只靠关键词。")}
+    <section class="panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="cable"></i></span><div><h2>模型连接</h2><p>任何 OpenAI 兼容的接口都能接：OpenAI、DeepSeek、通义千问这类云端服务，或本机的 Ollama、LM Studio。</p></div></div>
+      <div class="scan-controls">
+        <label class="field-grow">接口地址
+          <input id="aiBaseUrl" value="${esc(ai.baseUrl)}" placeholder="https://api.deepseek.com/v1" autocomplete="off" spellcheck="false" aria-label="接口地址">
+          <span class="field-hint">只填域名会自动补上 /v1；本机 Ollama 填 http://127.0.0.1:11434/v1，LM Studio 填 http://127.0.0.1:1234/v1</span>
+        </label>
+        <label class="field-grow">模型名称
+          <input id="aiModel" value="${esc(ai.model)}" placeholder="deepseek-chat" autocomplete="off" spellcheck="false" aria-label="模型名称">
+          <span class="field-hint">示例：gpt-4o-mini · deepseek-chat · qwen-plus · qwen2.5:7b</span>
+        </label>
+        <label class="field-grow">API Key
+          <span class="ai-key-row">
+            <input id="aiApiKey" type="password" placeholder="${ai.hasKey ? "留空则不修改" : "云端服务必填，本机服务可留空"}" autocomplete="new-password" spellcheck="false" aria-label="API Key">
+            <button type="button" class="ghost compact" id="aiToggleKey" title="显示 / 隐藏" aria-label="显示或隐藏密钥"><i data-lucide="eye"></i></button>
+            ${ai.hasKey ? `<button type="button" class="ghost compact" id="aiClearKey" title="删除已保存的密钥" aria-label="删除已保存的密钥"><i data-lucide="trash-2"></i></button>` : ""}
+          </span>
+          <span class="field-hint">${ai.hasKey ? `已保存 ${esc(ai.keyHint)}。` : ""}密钥只存在本机的 config/config.ini，界面上不再显示，也不随数据导出。</span>
+        </label>
+      </div>
+      <div class="ai-actions">
+        <span class="ai-status" id="aiStatus" role="status">${configured ? `当前：${esc(ai.model)}` : "尚未配置"}</span>
+        <button class="ghost" id="aiTest"><i data-lucide="plug"></i><span>测试连接</span></button>
+        <button class="primary" id="aiSave"><i data-lucide="check"></i><span>保存</span></button>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="brain-circuit"></i></span><div><h2>AI 智能分类</h2><p>把全部快捷方式交给模型，重新归入现有分类。</p></div><button class="primary" id="aiClassify" ${configured ? "" : "disabled"} title="${configured ? "" : "先保存模型连接"}"><i data-lucide="brain-circuit"></i><span>开始分类</span></button></div>
+      <p class="field-hint">只发送名称、程序文件名和现有分类，不发送完整路径；会改写现有分类，模型判断不了的保留原分类。想回到关键词规则的结果，再点一次「一键智能分类」即可。本机模型一批可能要跑一两分钟：按钮上会显示进度，两分钟没有任何输出才会判定失败。</p>
+    </section>
+  `;
+}
+
 function dedupView() {
   return `
     ${header("清理去重", "分析重复快捷方式，默认保留得分最高的一项。")}
@@ -824,7 +1601,7 @@ function dedupView() {
           <span class="range-line"><input id="dedupThreshold" type="range" min="0.1" max="1" step="0.05" value="${state.dedupThreshold}"><output id="dedupThresholdValue">${state.dedupThreshold}</output></span>
         </label>
         <button class="primary" id="dedupAnalyze" ${state.dedupBusy ? "disabled" : ""}><i data-lucide="copy-check"></i><span>${state.dedupBusy ? "分析中…" : "开始分析"}</span></button>
-        <button class="danger" id="dedupClean" disabled><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
+        <button class="danger" id="dedupClean" ${state.dedupChecked.size ? "" : "disabled"}><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
       </div>
       ${state.dedupGroups.length ? dedupGroupsMarkup() : dedupEmpty()}
     </section>
@@ -833,6 +1610,8 @@ function dedupView() {
 
 function dedupGroupsMarkup() {
   const suggested = dedupSuggestedCount();
+  const checked = state.dedupChecked;
+  const isChecked = (item) => checked.has(Number(item.id));
   const groups = state.dedupGroups.map((group) => {
     const collapseKey = `${group.reason}|${group.key}`;
     const collapsed = state.dedupCollapsed.has(collapseKey);
@@ -844,13 +1623,14 @@ function dedupGroupsMarkup() {
           <strong>${esc(group.reason)}</strong>
           <span title="${esc(group.key)}">${esc(group.key)}</span>
         </span>
+        <span class="dedup-group-keep" title="保留分 = 启动次数 + 来源权重；分数最高的一项被建议保留">${group.items.map((item) => `${item.keep ? "保留分 " + item.score : ""}`).filter(Boolean)[0] || ""}</span>
         <span class="dedup-group-count">${group.items.length} 项 · 建议清理 ${group.items.filter((item) => !item.keep).length} 项</span>
       </button>
       <div class="dedup-items">
         ${group.items.map((item) => `
-          <div class="dedup-item ${item.keep ? "is-keep" : "is-remove"}">
+          <div class="dedup-item ${isChecked(item) ? "is-remove" : "is-keep"}">
             <label class="scan-check" title="勾选后点击「清理勾选项」移除">
-              <input class="dedup-del" data-id="${item.id}" type="checkbox" ${item.keep ? "" : "checked"} aria-label="清理 ${esc(item.name)}">
+              <input class="dedup-del" data-id="${item.id}" type="checkbox" ${isChecked(item) ? "checked" : ""} aria-label="清理 ${esc(item.name)}">
               <span class="checkmark"><i data-lucide="check"></i></span>
             </label>
             <div class="dedup-item-copy">
@@ -866,7 +1646,7 @@ function dedupGroupsMarkup() {
   `;}).join("");
   return `
     <div class="dedup-summary" aria-live="polite">
-      <span>发现 <strong>${state.dedupGroups.length}</strong> 组重复，建议清理 <strong>${suggested}</strong> 项，已勾选 <strong id="dedupCheckedCount">0</strong> 项</span>
+      <span>发现 <strong>${state.dedupGroups.length}</strong> 组重复，建议清理 <strong>${suggested}</strong> 项，已勾选 <strong id="dedupCheckedCount">${checked.size}</strong> 项</span>
       <span class="dedup-preset-actions">
         <button class="ghost compact" data-dedup-preset="suggested"><i data-lucide="copy-check"></i><span>按建议勾选</span></button>
         <button class="ghost compact" data-dedup-preset="none"><i data-lucide="x"></i><span>全不选</span></button>
@@ -892,16 +1672,19 @@ function findDedupItem(id) {
   return state.dedupGroups.flatMap((group) => group.items).find((item) => Number(item.id) === id);
 }
 
-// 勾选状态只落在 DOM 上，这里同步行高亮和底部计数，不整页重绘。
+// 勾选状态只落在 DOM 上，这里同步勾选集合、行高亮和汇总（计数 / 清理按钮），不整页重绘。
 function syncDedupRow(row) {
   const box = row?.querySelector(".dedup-del");
   if (!row || !box) return;
+  const id = Number(box.dataset.id);
+  if (box.checked) state.dedupChecked.add(id);
+  else state.dedupChecked.delete(id);
   row.classList.toggle("is-remove", box.checked);
   row.classList.toggle("is-keep", !box.checked);
   const count = document.querySelector("#dedupCheckedCount");
-  if (count) count.textContent = String(document.querySelectorAll(".dedup-del:checked").length);
+  if (count) count.textContent = String(state.dedupChecked.size);
   const clean = document.querySelector("#dedupClean");
-  if (clean) clean.disabled = !document.querySelectorAll(".dedup-del:checked").length;
+  if (clean) clean.disabled = !state.dedupChecked.size;
 }
 
 function rulesView() {
@@ -937,6 +1720,7 @@ function dataView() {
         <dt>快捷方式</dt><dd class="data-strong">${total} 项 · ${categoryCount} 个分类</dd>
         <dt>项目目录</dt><dd class="data-path">${esc(state.settings?.paths?.projectRoot || "")}${copyButton(state.settings?.paths?.projectRoot)}</dd>
         <dt>数据库</dt><dd class="data-path">${esc(state.overview?.dbPath || state.settings?.paths?.userDB || "")}${copyButton(state.overview?.dbPath || state.settings?.paths?.userDB || "")}</dd>
+        <dt>占用</dt><dd class="data-strong">${state.dataStats ? `${formatSize(state.dataStats.dbSize)} · 图标缓存 ${state.dataStats.iconCacheRows} 条` : "—"} <button type="button" class="ghost compact" id="vacuumInline" title="整理数据库并检查完整性">整理</button></dd>
         <dt>配置文件</dt><dd class="data-path">${esc(state.settings?.paths?.configFile || "")}${copyButton(state.settings?.paths?.configFile)}</dd>
         <dt>输出目录</dt><dd class="data-path">${esc(state.settings?.settings?.output_path || "桌面 MyTestShortcuts")}${copyButton(state.settings?.settings?.output_path)}</dd>
       </dl>
@@ -954,9 +1738,10 @@ function dataView() {
       <div class="panel-heading"><span class="panel-icon"><i data-lucide="shield-check"></i></span><div><h2>维护</h2><p>整理数据库文件、检测失效条目、找回跑丢的窗口。</p></div></div>
       <div class="button-row">
         <button class="ghost" id="vacuumDB"><i data-lucide="database"></i><span>整理数据库</span></button>
-        <button class="ghost" id="checkBroken"><i data-lucide="scan-search"></i><span>检测失效条目</span></button>
+        <button class="ghost" id="checkBroken" ${state.brokenScanning ? "disabled" : ""}><i data-lucide="scan-search"></i><span>${state.brokenScanning ? "检测中…" : "检测失效条目"}</span></button>
         <button class="ghost" id="resetWindowPos"><i data-lucide="maximize-2"></i><span>重置窗口位置</span></button>
         <button class="ghost" id="openLogsDir"><i data-lucide="folder-open"></i><span>打开日志目录</span></button>
+        <button class="ghost" id="openConfigDir"><i data-lucide="folder-input"></i><span>打开配置目录</span></button>
       </div>
     </section>
   `;
@@ -964,12 +1749,24 @@ function dataView() {
 
 function brokenSection() {
   const broken = state.broken;
+  // 三类分开报：应用入口已不存在（应用卸载 / 升级后入口变了）、路径为空（多半是导入来的残缺条目）、文件真的丢了。
+  const emptyTarget = broken ? broken.items.filter((item) => !(item.exePath || item.lnkPath)).length : 0;
+  const gone = broken ? broken.gone || 0 : 0;
+  const parts = [];
+  if (gone) parts.push(`${gone} 项的应用入口已不存在`);
+  if (emptyTarget) parts.push(`${emptyTarget} 项连目标路径都没有`);
+  const detail = parts.length ? `（其中 ${parts.join("，")}）` : "";
+  const summary = broken
+    ? broken.total
+      ? `检测完成：${broken.total} 项失效${detail}。`
+      : "没有失效条目，一切正常。"
+    : "目标文件被移动或卸载后，条目会启动失败；从应用列表扫进来的条目，应用卸载后同样会被找出来。检测后可一键清理（可撤销）。";
   return `
     <section class="panel data-panel">
-      <div class="panel-heading"><span class="panel-icon"><i data-lucide="alert-triangle"></i></span><div><h2>失效条目</h2><p>${broken ? `检测完成：${broken.total} 项的目标文件已不存在。` : "目标文件被移动或卸载后，条目会启动失败。检测后可一键清理（可撤销）。"}</p></div>
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="alert-triangle"></i></span><div><h2>失效条目</h2><p>${summary}</p></div>
       ${broken && broken.total
         ? `<button class="danger compact" id="cleanBroken"><i data-lucide="trash-2"></i><span>清理 ${broken.total} 项</span></button>`
-        : broken ? "" : `<button class="ghost compact" id="checkBroken"><i data-lucide="scan-search"></i><span>开始检测</span></button>`}
+        : broken ? "" : `<button class="ghost compact" id="checkBroken" ${state.brokenScanning ? "disabled" : ""}><i data-lucide="scan-search"></i><span>${state.brokenScanning ? "检测中…" : "开始检测"}</span></button>`}
     </div>
       ${broken && broken.total ? `<div class="backup-list" role="list">
         ${broken.items.map((item) => `
@@ -996,7 +1793,7 @@ function backupSection() {
           <div class="backup-item" role="listitem">
             <span class="backup-name" title="${esc(file.path)}">${esc(file.name)}</span>
             <span class="backup-meta">${formatSize(file.size)} · ${esc(file.modified)}</span>
-            ${index === 0 ? `<span class="backup-latest">最新</span>` : `<button type="button" class="ghost compact" data-restore-backup="${esc(file.path)}" title="用这份备份覆盖当前数据库">恢复</button>`}
+            ${index === 0 ? `<span class="backup-latest">最新</span>` : file.name.startsWith("auto_") ? `<span class="backup-auto">自动</span><button type="button" class="ghost compact" data-restore-backup="${esc(file.path)}" title="用这份备份覆盖当前数据库">恢复</button>` : `<button type="button" class="ghost compact" data-restore-backup="${esc(file.path)}" title="用这份备份覆盖当前数据库">恢复</button>`}
           </div>
         `).join("")}
       </div>` : ""}
@@ -1010,7 +1807,7 @@ function aboutView() {
     ${header("关于", "GGDesk Go 长期维护版。")}
     <section class="panel about-panel">
       <div class="about-hero">
-        <div class="about-logo">G</div>
+        ${brandLogo("full", "about-logo")}
         <div class="about-hero-copy">
           <div class="about-name">GGDesk Go</div>
           <div class="about-tag">以快捷启动为中心的 Windows 工具</div>
@@ -1036,7 +1833,10 @@ function errorView(message) {
     <section class="panel">
       <h2>错误信息</h2>
       <pre class="error-box">${esc(message)}</pre>
-      <button class="primary" id="refreshData">重试</button>
+      <div class="button-row">
+        <button class="primary" id="refreshData">重试</button>
+        <button class="ghost" id="error-log-btn"><i data-lucide="folder-open"></i><span>打开日志目录</span></button>
+      </div>
     </section>
   `;
 }
@@ -1062,6 +1862,60 @@ async function handleClick(event) {
 
   const contextAction = event.target.closest("[data-context-action]");
   if (contextAction) {
+    const menu0 = document.querySelector("#shortcutMenu");
+    const action0 = contextAction.dataset.contextAction;
+    if (action0 === "reveal-scan") {
+      const path0 = contextAction.dataset.revealPath || "";
+      closeShortcutMenu();
+      try {
+        await RevealPath(path0);
+      } catch (error) {
+        showToast(readableError(error), "error");
+      }
+      return;
+    }
+    if (action0 === "cat-rename" || action0 === "cat-delete" || action0 === "cat-launch") {
+      const category0 = menu0?.dataset.category || "";
+      closeShortcutMenu();
+      try {
+        if (action0 === "cat-rename") {
+          const nextName = await openShortcutDialog({
+            title: "重命名分类",
+            message: "保留各快捷方式的归属，只改分类名。",
+            value: category0,
+            confirmLabel: "保存",
+            icon: "pencil",
+          });
+          if (nextName === null) return;
+          const clean = String(nextName).trim();
+          if (!clean || clean === category0) return;
+          await RenameCategory(category0, clean);
+          await refreshAll();
+          showToast("分类已重命名");
+        } else if (action0 === "cat-launch") {
+          await launchCategoryAction(category0);
+        } else {
+          const count = category0 === "全部" ? 0 : (state.categoryCounts?.[category0] ?? 0);
+          const confirmed = await openShortcutDialog({
+            title: `删除分类“${category0}”？`,
+            message: count ? `该分类有 ${count} 个快捷方式，删除后回到默认分类。` : "该分类当前没有快捷方式。",
+            confirmLabel: "删除分类",
+            danger: true,
+            icon: "trash-2",
+          });
+          if (!confirmed) return;
+          await DeleteCategory(category0);
+          if (state.selectedCategory === category0) state.selectedCategory = "全部";
+          await refreshAll();
+          showToast("分类已删除");
+        }
+      } catch (error) {
+        showToast(readableError(error), "error");
+      }
+      return;
+    }
+  }
+  if (contextAction) {
     const menu = document.querySelector("#shortcutMenu");
     const id = Number(menu?.dataset.id);
     const item = state.shortcuts.find((shortcut) => Number(shortcut.id) === id);
@@ -1075,7 +1929,8 @@ async function handleClick(event) {
       return;
     }
     closeShortcutMenu();
-    if (id) {
+    // 空白处右键的「添加快捷方式」「添加网页搜索」「添加系统命令」不挂在任何条目上，没有 id；它们不需要 id，别被下面的判断吞掉。
+    if (id || action === "add-manual" || action === "add-web" || action === "add-system") {
       try {
         await runShortcutAction(action, id);
       } catch (error) {
@@ -1111,6 +1966,15 @@ async function handleClick(event) {
     } catch (error) {
       showToast(readableError(error), "error");
     }
+    return;
+  }
+
+  const tablePageButton = event.target.closest("[data-table-page]");
+  if (tablePageButton) {
+    state.tablePage += Number(tablePageButton.dataset.tablePage) || 0;
+    renderShortcutTable();
+    // 底部那条的「下一页」离表格开头有整整一页远，翻页后回到表格顶部。
+    document.querySelector("#shortcutTableBody")?.scrollIntoView({ block: "start" });
     return;
   }
 
@@ -1154,6 +2018,7 @@ async function handleClick(event) {
   const historyChip = event.target.closest("[data-search-history]");
   if (historyChip) {
     state.query = historyChip.dataset.searchHistory;
+    state.bufferOwnsQuery = false;
     state.activeIndex = 0;
     try {
       await loadShortcuts();
@@ -1198,10 +2063,11 @@ async function handleClick(event) {
 
   const windowButton = event.target.closest("[data-window]");
   if (windowButton) {
-    if (windowButton.dataset.window === "min") return WindowMinimise();
+    // 收进托盘 = 把窗口藏起来：任务栏上不再有它，右下角的托盘图标还在，点图标或按全局热键唤回。
+    if (windowButton.dataset.window === "min") return state.minimizeAction === "tray" ? WindowHide() : WindowMinimise();
     if (windowButton.dataset.window === "max") return WindowToggleMaximise();
     if (windowButton.dataset.window === "close") {
-      // 关闭行为可配置：退出，或隐藏到后台等热键唤回。
+      // 关闭行为可配置：退出，或最小化到托盘。
       if (state.closeAction === "hide") return WindowHide();
       return Quit();
     }
@@ -1237,7 +2103,11 @@ async function handleClick(event) {
       showToast(readableError(error), "error");
     }
     render();
-    focusSearchEnd();
+    // 分类条超出可视宽度时，把激活的芯片滚进视野。
+    document.querySelector(".filter-chip.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // 点完分类接着打字的概率很高：焦点留在结果区，走不经过输入法的输入即搜。
+    state.bufferOwnsQuery = false;
+    focusLauncherKeys();
     return;
   }
 
@@ -1282,15 +2152,17 @@ async function handleClick(event) {
       await toggleTheme();
     } else if (id === "clearSearch") {
       state.query = "";
+      state.bufferOwnsQuery = false;
       state.activeIndex = 0;
       await loadShortcuts();
-      focusSearchEnd();
+      focusLauncherKeys();
     } else if (id === "resetFilters") {
       state.query = "";
+      state.bufferOwnsQuery = false;
       state.selectedCategory = "全部";
       state.activeIndex = 0;
       await loadShortcuts();
-      focusSearchEnd();
+      focusLauncherKeys();
     } else if (id === "scanButton") await runScan();
     else if (id === "stopScan") await stopScan();
     else if (id === "addScanButton") await addScanResults();
@@ -1299,8 +2171,14 @@ async function handleClick(event) {
     else if (id === "renameCategory") await renameCategory();
     else if (id === "deleteCategory") await deleteCategoryAction();
     else if (id === "autoClassify") await autoClassify();
+    else if (id === "aiTest") await testAIConnection();
+    else if (id === "aiSave") await saveAIConnection();
+    else if (id === "aiToggleKey") toggleAIKeyVisibility();
+    else if (id === "aiClearKey") await clearAIKey();
+    else if (id === "aiClassify") await runAIClassify();
     else if (id === "outputResolve") await resolveOutput();
     else if (id === "outputSave") await saveOutput();
+    else if (id === "pickOutputFolder") await pickOutputFolder();
     else if (id === "outputPreviewBtn") await loadOutputPreview(true);
     else if (id === "dedupAnalyze") await analyzeDuplicates();
     else if (id === "dedupClean") await cleanDuplicates();
@@ -1311,13 +2189,17 @@ async function handleClick(event) {
     else if (id === "importData") await importData();
     else if (id === "quitApp") await Quit();
     else if (id === "resetData") await resetData();
-    else if (id === "vacuumDB") await vacuumDB();
+    else if (id === "vacuumDB" || id === "vacuumInline") await vacuumDB();
     else if (id === "checkBroken") await checkBroken();
     else if (id === "cleanBroken") await cleanBroken();
     else if (id === "openBackupsDir") await OpenBackupsDir();
     else if (id === "cleanBackups") await cleanBackups();
     else if (id === "resetWindowPos") await resetWindowPos();
     else if (id === "openLogsDir") await OpenLogsDir();
+    else if (id === "openConfigDir") await OpenConfigDir();
+    else if (id === "error-log-btn") await OpenLogsDir();
+    else if (id === "empty-manual-add") await openManualAddDialog();
+    else if (id === "empty-system-add") await addSystemCommandsAction();
     else if (id === "batchMove") await batchMoveSelected();
     else if (id === "batchDelete") await batchDeleteSelected();
   } catch (error) {
@@ -1325,27 +2207,47 @@ async function handleClick(event) {
   }
 }
 
+// 进入扫描/去重页时恢复本会话的上次结果。
+function restoreViewSession(view) {
+  if ((view || "quick") === "scan") restoreScanSession();
+  if ((view || "quick") === "dedup") {
+    const hadGroups = Boolean(state.dedupGroups.length);
+    restoreDedupSession();
+    // 从会话缓存恢复出来的分组不带勾选状态，按建议重新初始化一次。
+    if (!hadGroups && state.dedupGroups.length) resetDedupChecked();
+  }
+}
+
 async function setView(view) {
+  restoreViewSession(view);
   // 切换视图必须立即生效：先切换 state.view 并重绘界面，
   // 再在后台刷新该视图所需的数据。这样即使后端取数报错或卡住，
   // 界面也一定会切过去，绝不会出现"点了没反应"。
   state.view = view || "quick";
+  // 上一页遗留的错误提示不带进新页面；取数真失败时加载函数会重新设置它。
+  state.error = "";
   renderShell();
 
+  // loadShortcuts / loadOutputPreview 结束时自己重绘；数据管理的三个加载函数不画，要在这里补一次。
+  // 其余设置页没有异步加载，上面的 renderShell() 已经画好——别再画一遍：设置中心的大表画一次要上百毫秒，
+  // 之前每进一个设置页都连画两遍。
+  let needsPaint = state.view === "data" || state.view === "ai";
   try {
     if (state.view === "quick") {
       await loadShortcuts();
     } else if (state.view === "output") {
       await loadOutputPreview(false);
+    } else if (state.view === "ai") {
+      await loadAISettings();
     } else if (state.view === "data") {
       state.broken = null;
       await Promise.all([loadOverview(), loadSettings(), loadBackups()]);
     }
-    state.error = "";
   } catch (error) {
     state.error = readableError(error);
+    needsPaint = true;
   }
-  render();
+  if (needsPaint) render();
 }
 
 async function loadBackups() {
@@ -1353,6 +2255,11 @@ async function loadBackups() {
     state.backups = await ListBackups() || [];
   } catch (_) {
     state.backups = [];
+  }
+  try {
+    state.dataStats = await GetDataStats();
+  } catch (_) {
+    state.dataStats = null;
   }
 }
 
@@ -1372,6 +2279,10 @@ async function handleChange(event) {
     render();
   } else if (target.id === "scanStartMenu") {
     state.includeStartMenu = target.checked;
+    await persistSetting("scan_include_start_menu", target.checked ? "true" : "false");
+  } else if (target.id === "scanUWP") {
+    state.includeUWP = target.checked;
+    await persistSetting("scan_include_uwp", target.checked ? "true" : "false");
   } else if (target.classList.contains("row-select")) {
     const id = Number(target.dataset.id);
     if (target.checked) state.rowSelection.add(id);
@@ -1379,16 +2290,11 @@ async function handleChange(event) {
     target.closest("tr")?.classList.toggle("is-selected", target.checked);
     syncBatchBar();
   } else if (target.id === "selectAllRows") {
-    const keyword = state.tableQuery.trim().toLowerCase();
-    const visible = state.shortcuts.filter((item) => !keyword ||
-      `${item.name}\n${item.category || ""}\n${item.exePath || ""}\n${item.lnkPath || ""}`.toLowerCase().includes(keyword));
+    // 「全选」选的是当前筛选出的全部条目，不分页；批量移动 / 移除针对的也是这份选择。
+    const visible = filteredTableRows();
     if (target.checked) visible.forEach((item) => state.rowSelection.add(Number(item.id)));
     else state.rowSelection.clear();
-    const body = document.querySelector("#shortcutTableBody");
-    if (body) {
-      body.innerHTML = shortcutTable(state.categories.filter((item) => item !== "全部"));
-      drawActionIcons();
-    }
+    renderShortcutTable();
   } else if (target.classList.contains("dedup-del")) {
     syncDedupRow(target.closest(".dedup-item"));
   } else if (target.dataset.rule !== undefined) {
@@ -1405,6 +2311,14 @@ async function handleChange(event) {
     renderShell();
     await persistSetting("theme", state.themeSetting);
     showToast(state.themeSetting === "system" ? "外观将跟随系统" : "外观已更新");
+  } else if (target.id === "categoryManage") {
+    // 分类下拉旁的数量提示（R70）。
+    const count = state.categoryCounts?.[target.value] ?? 0;
+    const hint = document.querySelector("#categoryManageHint");
+    if (hint) hint.textContent = `${target.value} · ${count} 个快捷方式`;
+    target.title = hint ? hint.textContent : target.title;
+    // 鼠标正停在这个下拉上时，title 已交给玻璃提示层，提示文本要跟着更新。
+    if (target.dataset.tip !== undefined) target.dataset.tip = target.title;
   } else if (target.id === "settingHideOnBlur") {
     state.hideOnBlur = target.checked;
     await persistSetting("hide_on_blur", state.hideOnBlur ? "true" : "false");
@@ -1429,28 +2343,59 @@ async function handleChange(event) {
   } else if (target.id === "settingCloseAction") {
     state.closeAction = target.value === "hide" ? "hide" : "exit";
     await persistSetting("close_action", state.closeAction);
-    showToast(state.closeAction === "hide" ? "关闭按钮将隐藏到后台" : "关闭按钮将退出程序");
+    const hint = document.getElementById("closeActionHint");
+    if (hint) hint.textContent = closeActionHintText();
+    showToast(state.closeAction === "hide" ? "关闭按钮将把窗口收进托盘" : "关闭按钮将退出程序");
+  } else if (target.id === "settingMinimizeAction") {
+    state.minimizeAction = target.value === "tray" ? "tray" : "taskbar";
+    await persistSetting("minimize_action", state.minimizeAction);
+    showToast(state.minimizeAction === "tray" ? "最小化按钮将把窗口收进托盘" : "最小化按钮将缩到任务栏");
+  } else if (target.id === "settingPopupPosition") {
+    state.popupPosition = ["remember", "cursor", "center"].includes(target.value) ? target.value : "remember";
+    await persistSetting("hotkey_position", state.popupPosition);
+    const hint = document.getElementById("popupPositionHint");
+    if (hint) hint.textContent = popupPositionHintText();
+    showToast(state.popupPosition === "remember" ? "唤出时窗口留在上次的位置" : "下次按热键或点托盘图标生效");
+  } else if (target.id === "settingSearchEngine") {
+    state.searchEngine = SEARCH_ENGINES.some((engine) => engine.id === target.value) ? target.value : SEARCH_ENGINES[0].id;
+    await persistSetting("search_engine", state.searchEngine);
+    if (state.query) await loadShortcuts({ preserveLayout: true, quiet: true });
+    showToast(`联网搜索将使用${searchEngineName(state.searchEngine)}`);
+  } else if (target.id === "settingFocusRunning") {
+    state.focusRunning = target.checked;
+    await persistSetting("focus_running", state.focusRunning ? "true" : "false");
+    showToast(state.focusRunning ? "已运行的程序会切到它的窗口" : "已关闭：照常再开一个");
+  } else if (target.id === "settingHideLabels") {
+    state.hideLabels = target.checked;
+    await persistSetting("launcher_hide_labels", state.hideLabels ? "true" : "false");
+    applyLauncherSize();
+    showToast(state.hideLabels ? "启动页只显示图标" : "启动页恢复显示名称");
+  } else if (target.id === "settingHotkeyEnabled") {
+    await saveHotkeyEnabled(target);
   }
 }
 
 async function handleInput(event) {
   if (event.target.id === "searchBox") {
     state.query = event.target.value;
+    state.bufferOwnsQuery = false;
     state.activeIndex = 0;
     try {
-      await loadShortcuts({ preserveLayout: true });
+      // 静默刷新：边打字边出结果，网格不闪骨架屏。
+      await loadShortcuts({ preserveLayout: true, quiet: true });
     } catch (error) {
       showToast(readableError(error), "error");
     }
+    syncSearchChrome();
     focusSearchEnd();
+  } else if (event.target.id === "scanFilter") {
+    state.scanFilter = event.target.value;
+    renderScanResults();
   } else if (event.target.id === "tableFilter") {
-    // 只重绘表格容器，保住输入框焦点和光标位置。
+    // 只重绘表格容器，保住输入框焦点和光标位置。筛选词一变就从第一页看起。
     state.tableQuery = event.target.value;
-    const body = document.querySelector("#shortcutTableBody");
-    if (body) {
-      body.innerHTML = shortcutTable(state.categories.filter((item) => item !== "全部"));
-      drawActionIcons();
-    }
+    state.tablePage = 1;
+    renderShortcutTable();
   } else if (event.target.id === "dedupThreshold") {
     state.dedupThreshold = Number(event.target.value) || 0.6;
     const output = document.querySelector("#dedupThresholdValue");
@@ -1463,6 +2408,7 @@ async function handleInput(event) {
     if (state.settings?.settings) {
       state.settings.settings.launcher_icon_size = String(state.iconSize);
       await SaveSettingsBundle(state.settings);
+      rememberEarlyPreferences();
     }
   }
 }
@@ -1494,7 +2440,7 @@ function handleDragOver(event) {
   }
   if (state.sortBy !== "custom") return; // 排序只在「自定义」方式下可拖。
   const result = event.target.closest(".launcher-result");
-  if (result && Number(result.dataset.id) !== state.dragId) {
+  if (result && Number(result.dataset.id) > 0 && Number(result.dataset.id) !== state.dragId) {
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     document.querySelectorAll(".launcher-result.drop-before").forEach((item) => item.classList.remove("drop-before"));
@@ -1528,7 +2474,7 @@ async function handleDrop(event) {
   }
   if (state.sortBy !== "custom") return;
   const result = event.target.closest(".launcher-result");
-  if (result && Number(result.dataset.id) !== state.dragId) {
+  if (result && Number(result.dataset.id) > 0 && Number(result.dataset.id) !== state.dragId) {
     event.preventDefault();
     document.querySelectorAll(".launcher-result.drop-before").forEach((item) => item.classList.remove("drop-before"));
     try {
@@ -1570,27 +2516,39 @@ function handleContextMenu(event) {
   const menu = document.querySelector("#shortcutMenu");
 
   // 扫描页右键：把干扰项快速加入黑名单/忽略目录，下次扫描生效。
+  // 下标取自条目自身的 data-scan-index：过滤后 DOM 顺序与 state 顺序不再一致。
   const scanItem = event.target.closest(".scan-result-item");
   if (scanItem && state.view === "scan") {
-    const index = Number([...document.querySelectorAll(".scan-result-item")].indexOf(scanItem));
-    const item = state.scanResults[index];
+    const item = state.scanResults[Number(scanItem.dataset.scanIndex)];
     if (!item || !menu) return;
     event.preventDefault();
     closeShortcutMenu();
-    const fileName = baseName(scanPathLabel(item)) || item.name;
-    const dirName = baseName(String(scanPathLabel(item)).replace(/[\\/]+$/, "")) || "";
+    const isURL = item.sourceType === "url";
+    // 应用商店条目的"文件名"约定为 AppID.exe（与黑名单匹配逻辑一致）；网址没有文件可屏蔽。
+    const fileName = item.sourceType === "uwp"
+      ? `${item.exePath}.exe`
+      : baseName(item.exePath) || item.name;
+    const dirName = isURL ? "" : baseName(String(item.exePath || "").replace(/[\\/]+$/, "")) || "";
+    // 网址和应用商店条目没有可定位的目标文件，只能定位生成出来的快捷方式文件。
+    const revealPath = isURL || item.sourceType === "uwp" ? (item.lnkPath || "") : scanPathLabel(item);
     menu.dataset.id = "";
     menu.dataset.anchorX = String(event.clientX);
     menu.dataset.anchorY = String(event.clientY);
     menu.dataset.mode = "scan";
     menu.innerHTML = `
       <div class="shortcut-menu-name" title="${esc(item.name)}">${esc(item.name)}</div>
+      <button type="button" role="menuitem" data-context-action="reveal-scan" data-reveal-path="${esc(revealPath)}" ${revealPath ? "" : "disabled"}>
+        <span class="shortcut-menu-icon"><i data-lucide="folder-open"></i></span>
+        <span>打开文件位置</span>
+        <span></span>
+      </button>
+      ${isURL ? "" : `
       <button type="button" role="menuitem" data-scan-block="blocklist" data-scan-block-value="${esc(fileName)}">
         <span class="shortcut-menu-icon"><i data-lucide="shield-check"></i></span>
         <span>屏蔽文件 “${esc(fileName)}”</span>
         <span></span>
-      </button>
-      ${dirName ? `
+      </button>`}
+      ${!isURL && item.sourceType !== "uwp" && dirName ? `
       <button type="button" role="menuitem" data-scan-block="ignored_dirs" data-scan-block-value="${esc(dirName)}">
         <span class="shortcut-menu-icon"><i data-lucide="folder-open"></i></span>
         <span>忽略目录 “${esc(dirName)}”</span>
@@ -1601,9 +2559,34 @@ function handleContextMenu(event) {
     return;
   }
 
-  // 右键网格空白处：手动添加快捷方式的入口。
+  // 分类芯片右键：重命名 / 删除，把设置页的动作带到首页。
+  const chip = event.target.closest(".filter-chip");
+  if (chip && chip.dataset.categoryFilter && state.view === "quick") {
+    event.preventDefault();
+    closeShortcutMenu();
+    const category = chip.dataset.categoryFilter;
+    if (category === "全部") return;
+    const menu = document.querySelector("#shortcutMenu");
+    if (!menu) return;
+    menu.dataset.id = "";
+    menu.dataset.category = category;
+    menu.dataset.anchorX = String(event.clientX);
+    menu.dataset.anchorY = String(event.clientY);
+    menu.dataset.mode = "chip";
+    menu.innerHTML = `
+      <div class="shortcut-menu-name" title="${esc(category)}">${esc(category)}</div>
+      ${contextMenuButton("cat-launch", "play", `启动“${category}”里的全部应用`)}
+      <div class="shortcut-menu-separator"></div>
+      ${contextMenuButton("cat-rename", "pencil", "重命名分类")}
+      ${contextMenuButton("cat-delete", "trash-2", "删除分类", { danger: true })}
+    `;
+    showShortcutMenu(menu);
+    return;
+  }
+  // 右键网格空白处：手动添加快捷方式、系统命令的入口。
+  // 搜索框等可编辑控件保留系统自带的剪切/粘贴菜单。
   const shell = event.target.closest(".launcher-results, .launcher-shell");
-  if (shell && !event.target.closest(".launcher-result") && state.view === "quick") {
+  if (shell && !event.target.closest(".launcher-result, input, textarea, select, [contenteditable]") && state.view === "quick") {
     event.preventDefault();
     closeShortcutMenu();
     if (!menu) return;
@@ -1615,6 +2598,16 @@ function handleContextMenu(event) {
       <button type="button" role="menuitem" data-context-action="add-manual">
         <span class="shortcut-menu-icon"><i data-lucide="plus"></i></span>
         <span>添加快捷方式</span>
+        <span></span>
+      </button>
+      <button type="button" role="menuitem" data-context-action="add-web">
+        <span class="shortcut-menu-icon"><i data-lucide="globe"></i></span>
+        <span>添加网页搜索…</span>
+        <span></span>
+      </button>
+      <button type="button" role="menuitem" data-context-action="add-system">
+        <span class="shortcut-menu-icon"><i data-lucide="settings"></i></span>
+        <span>添加系统命令…</span>
         <span></span>
       </button>
     `;
@@ -1643,23 +2636,30 @@ function handleContextMenu(event) {
 
 function renderShortcutMainMenu(menu, item) {
   if (!menu || !item) return;
+  // 直达结果（算式、文件、窗口……）不是库里的条目，给它们自己的小菜单。
+  if (item.quick) return renderQuickMenu(menu, item);
   const target = shortcutTarget(item);
   const fileTarget = String(item.exePath || item.lnkPath || "").trim();
   const isURL = item.sourceType === "url";
-  const canElevate = Boolean(fileTarget) && !isURL;
+  const isFolder = item.sourceType === "folder";
+  const isSystem = item.sourceType === "system";
+  const canElevate = Boolean(fileTarget) && !isURL && !isFolder && !isSystem;
   menu.dataset.mode = "main";
   menu.innerHTML = `
     <div class="shortcut-menu-name" title="${esc(item.name)}">${esc(item.name)}</div>
-    ${contextMenuButton("launch", "play", "启动")}
-    ${contextMenuButton("launch-admin", "shield-check", "以管理员身份运行", { disabled: !canElevate, title: canElevate ? "" : isURL ? "网页快捷方式不支持管理员启动" : "此快捷方式不支持管理员启动" })}
+    ${contextMenuButton("launch", "play", isFolder ? "打开文件夹" : isSystem ? "执行" : "启动")}
+    ${contextMenuButton("launch-admin", "shield-check", "以管理员身份运行", { disabled: !canElevate, title: canElevate ? "" : isURL ? "网页快捷方式不支持管理员启动" : isFolder ? "文件夹不支持管理员启动" : isSystem ? "系统命令不支持管理员启动" : "此快捷方式不支持管理员启动" })}
     <div class="shortcut-menu-separator"></div>
-    ${contextMenuButton("locate", "folder-open", "打开文件位置", { disabled: !fileTarget || isURL, title: isURL ? "网页快捷方式没有文件位置" : "" })}
-    ${contextMenuButton("copy-path", "copy", "复制目标路径", { disabled: !target })}
+    ${contextMenuButton("locate", "folder-open", isFolder ? "定位文件夹" : "打开文件位置", { disabled: !fileTarget || isURL || isSystem, title: isURL ? "网页快捷方式没有文件位置" : isSystem ? "系统命令没有文件位置" : "" })}
+    ${contextMenuButton("copy-path", "copy", "复制目标路径", { disabled: !target || isSystem })}
+    ${contextMenuButton("copy-name", "copy", "复制名称")}
     ${contextMenuButton("pin", item.pinned ? "pin-off" : "pin", item.pinned ? "取消固定" : "固定到最前")}
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("category-list", "folder-input", "移动到分类", { trailingIcon: "chevron-right" })}
     ${contextMenuButton("rename", "pencil", "重命名")}
-    ${contextMenuButton("edit-target", "file-output", "编辑目标路径", { disabled: !fileTarget })}
+    ${contextMenuButton("alias", "tag", "设置别名…", { note: item.aliases || "未设置" })}
+    ${contextMenuButton("edit-target", "file-output", "编辑目标路径", { disabled: !fileTarget || isSystem })}
+    ${contextMenuButton("hotkey", "keyboard", "设置热键…", { note: item.hotkey || "未设置" })}
     ${contextMenuButton("properties", "info", "属性")}
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("delete", "trash-2", "从快捷页移除", { danger: true })}
@@ -1693,9 +2693,13 @@ function contextMenuButton(action, icon, label, options = {}) {
   const disabled = options.disabled ? "disabled" : "";
   const danger = options.danger ? " is-danger" : "";
   const title = options.title ? ` title="${esc(options.title)}"` : "";
-  const trailing = options.trailingIcon ? `<i class="shortcut-menu-trailing" data-lucide="${options.trailingIcon}"></i>` : `<span></span>`;
+  // 末尾一栏：箭头图标，或者一小段说明文字（比如这个快捷方式现在的热键）。
+  const note = options.note ? `<span class="shortcut-menu-note">${esc(options.note)}</span>` : "";
+  const trailing = options.trailingIcon
+    ? `<i class="shortcut-menu-trailing" data-lucide="${options.trailingIcon}"></i>`
+    : note || "<span></span>";
   return `
-    <button type="button" role="menuitem" class="${danger}" data-context-action="${action}" ${disabled}${title}>
+    <button type="button" role="menuitem" class="${danger}${note ? " has-note" : ""}" data-context-action="${action}" ${disabled}${title}>
       <span class="shortcut-menu-icon"><i data-lucide="${icon}"></i></span>
       <span>${label}</span>
       ${trailing}
@@ -1710,9 +2714,12 @@ function showShortcutMenu(menu) {
   const margin = 8;
   const x = Number(menu.dataset.anchorX) || margin;
   const y = Number(menu.dataset.anchorY) || margin;
-  const bounds = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - bounds.width - margin))}px`;
-  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - bounds.height - margin))}px`;
+  // 量尺寸用 offsetWidth / offsetHeight：菜单刚出现时正处在入场动画的 scale(.96) 上，
+  // getBoundingClientRect 量出来比真实高度少 4%，贴着窗口底部弹出时最后一项会被挤出窗口。
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - width - margin))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - height - margin))}px`;
   menu.style.visibility = "visible";
   menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
 }
@@ -1751,7 +2758,22 @@ async function handleKeyDown(event) {
     }
     return;
   }
+  // 热键录制框（比如右键菜单的「设置热键…」对话框）：带修饰键的组合键直接录下来，退格清空，
+  // 回车交给表单提交，Tab 照常移焦点。这个框里的按键不会被打成文字。
+  if (event.target?.matches?.("[data-hotkey-record]")) {
+    recordHotkeyField(event);
+    return;
+  }
   // 热键输入框：按下的组合键直接录制成 "Ctrl+Alt+G" 格式，回车或失焦提交。
+  // 过滤框内 Esc：先清空过滤，再按一次才轮到全局 Esc 语义。
+  if (event.key === "Escape" && (event.target?.id === "scanFilter" || event.target?.id === "tableFilter")) {
+    if (event.target.value) {
+      event.preventDefault();
+      event.target.value = "";
+      event.target.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return;
+  }
   if (event.target?.id === "settingHotkey") {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -1763,37 +2785,48 @@ async function handleKeyDown(event) {
       return;
     }
   }
+  // 对话框打开时，按键归对话框自己处理。
+  if (!document.querySelector("#shortcutDialog")?.hidden) return;
   if (state.view !== "quick") return;
 
   const target = event.target;
   const isEditable = target?.matches?.("input, textarea, select");
   const key = String(event.key || "").toLowerCase();
+  if (event.ctrlKey && key === "," && !isEditable) {
+    event.preventDefault();
+    await setView("settings");
+    return;
+  }
   if ((event.ctrlKey && key === "k") || (key === "/" && !isEditable)) {
     event.preventDefault();
     openSearch();
     return;
   }
 
-  // 帮助浮层：F1 或 Shift+/ 列出全部快捷键。
-  if (event.key === "F1" || (event.key === "?" && !isEditable)) {
+  // 帮助浮层：F1 列出全部快捷键；搜索框里已经有内容时，Shift+/（?）也行。
+  // 空着的时候 ? 是「找文件」的前缀（? 文件名），要当成搜索词接住。
+  if (event.key === "F1" || (event.key === "?" && !isEditable && state.query)) {
     event.preventDefault();
     openHelpDialog();
     return;
   }
 
-  // 输入即搜：启动页直接打字就进入搜索（PowerToys 式），空格/控制键除外。
-  if (!isEditable && !event.ctrlKey && !event.altKey && !event.metaKey && event.key.length === 1 && event.key !== " ") {
+  // 输入即搜：焦点不在输入框里时，直接打字就搜索（PowerToys 式），空格/控制键除外。
+  // 这里刻意不把焦点挪进搜索框：中文输入法会吞掉输入框里的字母（进候选词），
+  // 页面连 keydown 都收不到，英文单词根本打不出来。焦点留在不可编辑区域时按键是原始按键、
+  // 不经过输入法；要用中文搜索时点击搜索框或按 Ctrl+K，进入真正的输入框。
+  if (!isEditable && !event.ctrlKey && !event.altKey && !event.metaKey && event.key.length === 1 && (event.key !== " " || bufferAllowsSpace(state.query))) {
     event.preventDefault();
-    state.query = event.key;
-    state.activeIndex = 0;
-    render();
-    focusSearchEnd();
-    try {
-      await loadShortcuts({ preserveLayout: true });
-    } catch (error) {
-      showToast(readableError(error), "error");
-    }
-    focusSearchEnd();
+    const base = state.bufferOwnsQuery ? state.query : "";
+    state.bufferOwnsQuery = true;
+    await typeToSearch(base + event.key);
+    return;
+  }
+  // 退格删掉搜索词最后一个字（缓冲模式下光标总在末尾）。
+  if (!isEditable && event.key === "Backspace" && state.query) {
+    event.preventDefault();
+    state.bufferOwnsQuery = true;
+    await typeToSearch(state.query.slice(0, -1));
     return;
   }
 
@@ -1858,18 +2891,30 @@ async function handleKeyDown(event) {
     } else {
       state.activeIndex = Math.min(last, Math.max(0, state.activeIndex + delta));
     }
-    renderLauncherResults();
+    // 键盘在主导航：透镜离开鼠标所在的那一格，滑到新的选中项上。
+    lensFollowsPointer = false;
+    renderLauncherResults({ slide: true });
     if (inSearch) focusSearchEnd();
     ensureActiveVisible();
+    return;
+  }
+  // Tab 在搜索框与网格选中项之间往返：键盘流不必伸手碰鼠标。
+  if (event.key === "Tab" && (inSearch || target?.classList?.contains("launcher-result"))) {
+    const result = document.querySelector(`.launcher-result[data-index="${state.activeIndex}"]`);
+    if (!result) return;
+    event.preventDefault();
+    if (inSearch) result.focus();
+    else focusSearchEnd();
     return;
   }
   if (event.key === "Escape") {
     event.preventDefault();
     if (state.query) {
       state.query = "";
+      state.bufferOwnsQuery = false;
       state.activeIndex = 0;
       await loadShortcuts();
-      focusSearchEnd();
+      focusLauncherKeys();
     } else if (document.activeElement?.id === "searchBox") {
       document.activeElement.blur();
     } else {
@@ -1886,7 +2931,9 @@ async function handleKeyDown(event) {
 }
 
 // 无边框窗口的惯例：双击标题栏在最大化/还原之间切换。
+// 只认标题栏的空白处：搜索框里双击是选词，按钮上双击是连点。
 function handleTitlebarDoubleClick(event) {
+  if (event.target.closest("button, input, select, textarea, .launcher-search")) return;
   if (event.target.closest(".titlebar")) {
     WindowToggleMaximise();
   }
@@ -1899,13 +2946,24 @@ function openHelpDialog() {
   const previousFocus = document.activeElement;
   const groups = [
     ["全局", [
-      ["Ctrl+Alt+G", "显示 / 隐藏窗口（可在设置中录制）"],
+      [state.hotkeyEnabled ? (state.settings?.settings?.hotkey || "Ctrl+Alt+G") : "全局热键已停用", "显示 / 隐藏窗口（可在设置中录制或停用）"],
+      ["右键图标 → 设置热键…", "给某个应用单独设一个全局热键，按下即启动"],
       ["Esc", "收起窗口（搜索打开时先清词 / 关搜索）"],
       ["Ctrl+K 或 /", "打开搜索"],
       ["直接打字", "输入即搜"],
+      ["输入算式", "直接出结果，回车复制（如 12*34、100+8%）"],
+      ["输入网址", "回车用浏览器打开（如 example.com）"],
+      ["输入单位换算", "直接出结果，回车复制（如 10km to mi、1公斤 转 磅）"],
+      ["> 命令", "在命令提示符里运行（如 > ipconfig /all）"],
+      ["关键字 内容", "直接在某个网站里搜索（空白处右键「添加网页搜索」）"],
+      ["? 文件名", "按文件名找文件，回车打开（需要 Everything 在后台运行）"],
+      ["@ 关键词", "切换窗口：列出开着的窗口，接着输入筛选"],
+      ["右键分类名 → 启动全部", "一键打开这个分类里的所有程序"],
+      ["右键图标 → 设置别名…", "给搜索加几个关键词（支持拼音）"],
+      ["空白处右键 → 添加系统命令", "关机、锁屏、任务管理器、设置页"],
       ["↑ ↓ ← →", "在网格中移动选中项，Enter 启动"],
       ["Ctrl+1..9", "直启当前排序的第 1~9 项"],
-      ["F1", "本帮助"],
+      ["F1（或输入了内容后的 ?）", "本帮助"],
     ]],
     ["图标聚焦时", [
       ["Enter / 空格", "启动"],
@@ -1971,58 +3029,194 @@ function openHelpDialog() {
   document.addEventListener("keydown", onKeyDown, true);
 }
 
-// 录制热键：修饰键按住 + 主键落下时组装；只按修饰键不改写输入框。
-function recordHotkeyKeystroke(event) {
+// 从一次按键事件里拼出 "Ctrl+Alt+G" 这样的组合键；只按了修饰键、或者没带修饰键时返回空串。
+// 主键优先看 event.code（KeyQ / Digit1 / F5）：按着 Shift 时 event.key 是上档后的符号（"!"、"*"），
+// 中文输入法开着时 event.key 干脆是 "Process"，照它录会录出一个后端不认的组合。
+function hotkeyComboFromEvent(event) {
   const key = String(event.key || "");
-  if (["Control", "Alt", "Shift", "Meta"].includes(key)) return;
+  if (["Control", "Alt", "Shift", "Meta"].includes(key)) return "";
   const mods = [];
   if (event.ctrlKey) mods.push("Ctrl");
   if (event.altKey) mods.push("Alt");
   if (event.shiftKey) mods.push("Shift");
   if (event.metaKey) mods.push("Win");
-  if (!mods.length) return;
-  let main = key.length === 1 ? key.toUpperCase() : key;
-  if (/^(Arrow|Page|Home|End|Insert|Delete|ContextMenu|CapsLock|NumLock|ScrollLock|Pause|Escape)/.test(main)) {
-    main = { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right" }[main] || main;
+  if (!mods.length) return "";
+  const code = String(event.code || "");
+  const byCode = { Space: "Space", Enter: "Enter", NumpadEnter: "Enter", Escape: "Esc", Tab: "Tab" };
+  let main = "";
+  let match;
+  if ((match = /^Key([A-Z])$/.exec(code)) || (match = /^Digit(\d)$/.exec(code))) {
+    main = match[1];
+  } else if ((match = /^F(\d{1,2})$/.exec(code)) && Number(match[1]) >= 1 && Number(match[1]) <= 24) {
+    main = "F" + match[1];
+  } else if (byCode[code]) {
+    main = byCode[code];
+  } else {
+    main = key.length === 1 ? key.toUpperCase() : key;
+    if (/^(Arrow|Page|Home|End|Insert|Delete|ContextMenu|CapsLock|NumLock|ScrollLock|Pause|Escape)/.test(main)) {
+      main = { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right" }[main] || main;
+    }
   }
+  return [...mods, main].join("+");
+}
+
+// 录制热键：修饰键按住 + 主键落下时组装；只按修饰键不改写输入框。
+function recordHotkeyKeystroke(event) {
+  const combo = hotkeyComboFromEvent(event);
+  if (!combo) return;
   event.preventDefault();
   const input = event.target;
-  input.value = [...mods, main].join("+");
+  input.value = combo;
   // 事件委托监听在 #app 上，change 必须冒泡才到得了。
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// 热键录制框（见 handleKeyDown 里的 data-hotkey-record）：这个框只收组合键。
+function recordHotkeyField(event) {
+  if (event.key === "Enter" || event.key === "Tab") return;
+  if (event.key === "Backspace" || event.key === "Delete") {
+    event.preventDefault();
+    event.target.value = "";
+    return;
+  }
+  const combo = hotkeyComboFromEvent(event);
+  // 只按了修饰键（combo 为空但 key 是修饰键）也不往框里打字。
+  if (combo || ["Control", "Alt", "Shift", "Meta"].includes(event.key)) event.preventDefault();
+  if (combo) event.target.value = combo;
+}
+
+// 录制组合键期间暂停自己的全部热键。不暂停的话，按下一个已经被自己占用的组合键会被系统直接当成全局热键
+// 触发（启动那一条快捷方式，或者把窗口藏起来），输入框里什么都录不到，想把一条的热键改给另一条就得先取消再设。
+// 只在「窗口有焦点、并且正在录制」时暂停：切到别的程序就恢复，免得呼出 GGDesk 的热键在后台悄悄失灵。
+// 后端按租约计时（15 秒），这里每 5 秒续一次；界面意外消失时没人续期，到期后热键自己恢复。
+let hotkeyRecordersOpen = 0; // 开着几个录制组合键的对话框
+let hotkeyPauseRenewal = null;
+
+function hotkeyRecordingActive() {
+  return document.hasFocus() && (hotkeyRecordersOpen > 0 || document.activeElement?.id === "settingHotkey");
+}
+
+function syncHotkeyPause() {
+  if (!hotkeyRecordingActive()) {
+    stopHotkeyPause();
+    return;
+  }
+  if (hotkeyPauseRenewal) return;
+  PauseHotkeys(true).catch(() => {});
+  hotkeyPauseRenewal = setInterval(() => {
+    if (!hotkeyRecordingActive()) {
+      stopHotkeyPause();
+      return;
+    }
+    PauseHotkeys(true).catch(() => {});
+  }, 5000);
+}
+
+function stopHotkeyPause() {
+  if (!hotkeyPauseRenewal) return;
+  clearInterval(hotkeyPauseRenewal);
+  hotkeyPauseRenewal = null;
+  PauseHotkeys(false).catch(() => {});
+}
+
+// 启动前看一眼目标还在不在：文件丢了、应用卸载了，给出「目标已丢失」的引导，
+// 而不是让系统报一句看不懂的错、或者资源管理器白弹一个窗口还报「已启动」。
+// 查不了（后端出错）就放行，让启动结果自己说话。
+async function targetLaunchable(id, item) {
+  let check = null;
+  try {
+    check = await CheckShortcutTarget(id);
+  } catch (_) {
+    return true;
+  }
+  if (!check || check.ok) return true;
+  // 一句建议占一行：路径有长有短，交给浏览器自动换行会把「移除」这类词从中间拆开。
+  await openShortcutDialog({
+    title: check.reason === "gone"
+      ? "应用入口已不存在"
+      : check.reason === "unsupported" ? "系统命令已不再支持" : "目标已丢失",
+    message: check.reason === "gone"
+      ? `“${item.name}”的应用入口已不存在，应用可能已被卸载或移走。\n可右键该图标选择「从快捷页移除」，\n或到「数据管理 → 检测失效条目」统一清理。`
+      : check.reason === "unsupported"
+      ? `“${item.name}”这条系统命令这一版已经不再提供（比如是从更新的版本导入的）。\n可右键该图标选择「从快捷页移除」，\n再在空白处右键「添加系统命令」重新挑选。`
+      : `“${item.name}”指向的文件不存在（${item.exePath || item.lnkPath || "无路径"}）。\n可右键该图标选择「编辑目标路径」修正，\n或「从快捷页移除」。`,
+    confirmLabel: "知道了",
+    icon: "alert-triangle",
+  });
+  return false;
+}
+
+// 启动整个分类（分类芯片右键）：按手动排序逐个启动，结果一句话说清；要确认的系统命令后端会跳过。
+async function launchCategoryAction(category) {
+  if (!category) return;
+  try {
+    const report = (await LaunchCategory(category)) || {};
+    const parts = [];
+    if (report.launched) parts.push(`已启动 ${report.launched} 个`);
+    if (report.skipped) parts.push(`跳过 ${report.skipped} 个需要确认的系统命令`);
+    if (report.failed?.length) parts.push(`${report.failed.length} 个没启动成：${report.failed.join("；")}`);
+    state.launchDirty = true;
+    showToast(parts.join("；") || "这个分类里没有可启动的条目", report.failed?.length ? "error" : "success");
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+}
+
 async function runShortcutAction(action, id, value = "") {
   const item = state.shortcuts.find((shortcut) => Number(shortcut.id) === id);
+  // 搜索框的直达结果（计算结果 / 文件 / 窗口……）不是库里的条目。
+  if (action === "launch" && id < 0) {
+    await runQuickAction(item);
+    return;
+  }
+  // 直达结果的右键菜单（打开 / 复制 / 定位）。
+  if (item?.quick && QUICK_MENU_ACTIONS.includes(action)) {
+    await runQuickMenuAction(action, item);
+    return;
+  }
   if (action === "launch" || action === "launch-admin") {
-    // 同一条目启动中不重复触发（双击/连点、键盘连按都会撞上）。
+    // 同一条目启动中不重复触发（双击/连按、键盘连按都会撞上）。
     if (state.launching.has(id)) return;
-    // 启动前校验目标：文件丢失时给引导，而不是静默失败。
-    if (item && item.sourceType !== "uwp" && item.sourceType !== "url") {
-      let target = "";
-      try {
-        target = await GetShortcutTarget(id);
-      } catch (_) { /* 空目标按丢失处理 */ }
-      if (!target) {
-        await openShortcutDialog({
-          title: "目标已丢失",
-          message: `“${item.name}”指向的文件不存在（${item.exePath || item.lnkPath || "无路径"}）。\n可右键该图标选择「编辑目标路径」修正，或「从快捷页移除」。`,
-          confirmLabel: "知道了",
+    state.launching.add(id);
+    try {
+      const command = systemCommandFor(item);
+      // 关机、重启、清空回收站这类会丢数据的系统命令：先问一句。单击就关机太容易误触。
+      // （用热键执行是用户事先设好的，后端直接执行，不经过这里。）
+      if (action === "launch" && command?.confirm) {
+        const confirmed = await openShortcutDialog({
+          title: `${command.name}？`,
+          message: command.hint || `确定要${command.name}吗？`,
+          confirmLabel: command.name,
+          danger: true,
           icon: "alert-triangle",
         });
-        return;
+        if (!confirmed) return;
       }
-    }
-    state.launching.add(id);
-    paintLaunching(id, true);
-    try {
-      if (action === "launch") {
-        await LaunchShortcut(id);
-      } else {
-        await LaunchShortcutAsAdmin(id);
+      // 启动前校验目标：文件丢了、应用卸载了，给出引导而不是让系统报错或悄无声息地失败。
+      // 先占住 launching 再等校验，否则等待期间连按回车会叠出第二个对话框。
+      if (item && !(await targetLaunchable(id, item))) return;
+      paintLaunching(id, true);
+      let cancelled = false;
+      try {
+        if (action === "launch") {
+          await LaunchShortcut(id);
+        } else {
+          // UAC 提示会抢走窗口焦点，期间不能触发「失焦自动隐藏」。
+          await withNativeDialog(() => LaunchShortcutAsAdmin(id));
+        }
+      } catch (error) {
+        // 用户在 UAC 里点了「否」：不是故障，用普通提示带过，后端也不会计入启动次数。
+        const text = readableError(error);
+        if (!text.startsWith("已取消")) throw error;
+        cancelled = true;
+        showToast(text);
       }
-      await shortcutLaunched(item);
-      showToast(action === "launch" ? "已启动" : "已请求管理员启动");
+      if (!cancelled) {
+        await shortcutLaunched(item);
+        // 报名字让连续启动不同应用时能分清是哪一个。
+        const verb = action === "launch" ? (command ? "已执行" : "已启动") : "已请求管理员启动";
+        showToast(`${verb}“${item?.name || "应用"}”`);
+      }
     } finally {
       state.launching.delete(id);
       setTimeout(() => paintLaunching(id, false), 450);
@@ -2036,14 +3230,19 @@ async function runShortcutAction(action, id, value = "") {
     const copied = await ClipboardSetText(target);
     if (!copied) throw new Error("写入剪贴板失败");
     showToast("目标路径已复制");
+  } else if (action === "copy-name") {
+    if (!item?.name) throw new Error("没有可复制的名称");
+    const copied = await ClipboardSetText(item.name);
+    if (!copied) throw new Error("写入剪贴板失败");
+    showToast("名称已复制");
   } else if (action === "pin") {
     const next = !item?.pinned;
     await SetShortcutPinned(id, next);
-    await loadShortcuts();
+    await loadShortcuts({ anchorId: id });
     showToast(next ? "已固定到最前" : "已取消固定");
   } else if (action === "move") {
     await UpdateShortcutCategory(id, value);
-    await loadShortcuts();
+    await loadShortcuts({ anchorId: id });
     showToast(`已移动到“${value}”`);
   } else if (action === "rename") {
     const nextName = await openShortcutDialog({
@@ -2057,15 +3256,17 @@ async function runShortcutAction(action, id, value = "") {
     const cleanName = String(nextName).trim();
     if (!cleanName || cleanName === item?.name) return;
     await UpdateShortcutName(id, cleanName);
-    await loadShortcuts();
+    await loadShortcuts({ anchorId: id });
     showToast("名称已更新");
   } else if (action === "edit-target") {
     const nextTarget = await openShortcutDialog({
       title: "编辑目标路径",
-      message: "修改快捷方式实际启动的文件；支持 .lnk 与 http(s) 网页地址。",
+      message: "修改快捷方式实际启动的目标；支持程序、文件夹、.lnk 与 http(s) 网址。",
       value: shortcutTarget(item),
       confirmLabel: "下一步",
       icon: "file-output",
+      browse: true,
+      maxlength: 1024,
     });
     if (nextTarget === null) return;
     const cleanTarget = String(nextTarget).trim();
@@ -2081,8 +3282,58 @@ async function runShortcutAction(action, id, value = "") {
     if (cleanTarget === shortcutTarget(item) && String(nextArgs).trim() === String(item?.args || "")) return;
     await UpdateShortcutTarget(id, cleanTarget, String(nextArgs).trim());
     if (item) delete state.iconCache[iconKey(item)];
-    await loadShortcuts();
+    await loadWebSearches();
+    await loadShortcuts({ anchorId: id });
     showToast("目标已更新");
+  } else if (action === "alias") {
+    // 搜索别名：名称之外再认几个词（wx / weixin / 微信 都能找到「微信」），同样支持拼音首字母。
+    // 网址里带 {q} 的网页快捷方式，别名同时是它的搜索关键字。
+    const keywordHint = item?.sourceType === "url" && SEARCH_PLACEHOLDER.test(shortcutTarget(item))
+      ? "这条网址带着 {q}：别名就是它的搜索关键字，搜索框里输入「别名 要搜的内容」就直接在这个网站里搜。"
+      : "";
+    const nextAliases = await openShortcutDialog({
+      title: "设置别名",
+      message: `搜索时除了名称，还会按这些词找“${item?.name || "快捷方式"}”。用空格、逗号或分号隔开；支持拼音和首字母。留空保存即清除。${keywordHint}`,
+      value: item?.aliases || "",
+      confirmLabel: "保存",
+      icon: "tag",
+    });
+    if (nextAliases === null) return;
+    const cleanAliases = String(nextAliases).trim();
+    if (cleanAliases === String(item?.aliases || "").trim()) return;
+    await UpdateShortcutAliases(id, cleanAliases);
+    await loadWebSearches();
+    await loadShortcuts({ anchorId: id });
+    showToast(cleanAliases ? "别名已更新" : "别名已清除");
+  } else if (action === "add-web") {
+    await openWebSearchDialog();
+  } else if (action === "add-system") {
+    await addSystemCommandsAction();
+  } else if (action === "hotkey") {
+    // 对话框开着期间自己的热键暂停（见 syncHotkeyPause），关掉就恢复。
+    hotkeyRecordersOpen += 1;
+    syncHotkeyPause();
+    let nextHotkey = null;
+    try {
+      nextHotkey = await openShortcutDialog({
+        title: "设置热键",
+        message: `在任何程序里按下这个组合键就直接启动“${item?.name || "应用"}”。直接按下组合键录制（要带 Ctrl / Alt / Shift / Win），留空保存即取消热键。`,
+        value: item?.hotkey || "",
+        confirmLabel: "保存",
+        icon: "keyboard",
+        recordHotkey: true,
+        maxlength: 40,
+      });
+    } finally {
+      hotkeyRecordersOpen = Math.max(0, hotkeyRecordersOpen - 1);
+      syncHotkeyPause();
+    }
+    if (nextHotkey === null) return;
+    const cleanHotkey = String(nextHotkey).trim();
+    if (cleanHotkey === String(item?.hotkey || "").trim()) return;
+    await SetShortcutHotkey(id, cleanHotkey);
+    await loadShortcuts({ anchorId: id });
+    showToast(cleanHotkey ? `热键已设为 ${cleanHotkey}` : "已取消热键");
   } else if (action === "properties") {
     if (item) openPropertiesDialog(item);
   } else if (action === "add-manual") {
@@ -2111,9 +3362,34 @@ async function runShortcutAction(action, id, value = "") {
 
 async function shortcutLaunched(item) {
   if (item) item.runCount = Number(item.runCount || 0) + 1;
-  if (state.sortBy === "count") await loadShortcuts();
-  else renderLauncherResults();
-  focusSearchEnd();
+  // 不在这里重排：图标在鼠标下方挪位，会让连点的第二下落到别的应用上。
+  // 「最近使用」的顺序等窗口重新获得焦点或被热键唤出时再补上。
+  state.launchDirty = true;
+  renderLauncherResults();
+  // 启动完通常是一次新的搜索：下一个字母替换旧搜索词。
+  state.bufferOwnsQuery = false;
+  focusLauncherKeys();
+}
+
+// 启动过应用后，窗口回到前台时静默刷新列表（不闪加载骨架），让「最近使用」分区跟上。
+async function refreshAfterLaunch() {
+  if (!state.launchDirty) return;
+  state.launchDirty = false;
+  try {
+    await Promise.all([loadShortcuts({ preserveLayout: true, quiet: true }), loadCategories()]);
+  } catch (error) {
+    reportFrontendError(error);
+  }
+}
+
+// 原生对话框（文件选择 / 另存为 / UAC 提示）会抢走窗口焦点，期间挂起「失焦自动隐藏」。
+async function withNativeDialog(task) {
+  state.nativeDialogOpen = true;
+  try {
+    return await task();
+  } finally {
+    state.nativeDialogOpen = false;
+  }
 }
 
 // 启动视觉反馈：图标做一次脉冲，提示"点了，正在启动"。
@@ -2148,13 +3424,18 @@ function trapDialogFocus(dialog, event) {
   return false;
 }
 
-function openShortcutDialog({ title, message = "", value = null, confirmLabel = "确定", danger = false, icon = "alert-triangle" }) {
+function openShortcutDialog({ title, message = "", value = null, fields = null, confirmLabel = "确定", danger = false, icon = "alert-triangle", browse = false, maxlength = 120, recordHotkey = false }) {
   const dialog = document.querySelector("#shortcutDialog");
   if (!dialog) return Promise.resolve(null);
-  const hasInput = value !== null;
+  const hasInput = value !== null || Array.isArray(fields);
   const previousFocus = document.activeElement;
+  // 「浏览…」按钮：data-dialog-browse 记着它要回填哪个字段（空串 = 单输入框）。
+  const browseButton = (key) => `<button type="button" class="ghost compact dialog-browse" data-dialog-browse="${esc(key)}"><i data-lucide="folder-open"></i><span>浏览…</span></button>`;
+  // recordHotkey：这个输入框录制组合键（按键由 handleKeyDown 接管，见 data-hotkey-record）。
+  const hotkeyAttrs = recordHotkey ? " data-hotkey-record placeholder=\"按下组合键，例如 Ctrl+Alt+Q\"" : "";
+  // novalidate：必填项留空时不弹浏览器的原生气泡（系统样式，和玻璃不搭），改为就地标红并提示，见 onSubmit。
   dialog.innerHTML = `
-    <form class="shortcut-dialog-card" role="dialog" aria-modal="true" aria-labelledby="shortcutDialogTitle">
+    <form class="shortcut-dialog-card" role="dialog" aria-modal="true" aria-labelledby="shortcutDialogTitle" novalidate>
       <div class="shortcut-dialog-heading">
         <span class="shortcut-dialog-icon ${danger ? "is-danger" : ""}"><i data-lucide="${icon}"></i></span>
         <div>
@@ -2162,7 +3443,15 @@ function openShortcutDialog({ title, message = "", value = null, confirmLabel = 
           ${message ? `<p>${esc(message)}</p>` : ""}
         </div>
       </div>
-      ${hasInput ? `<input id="shortcutDialogInput" value="${esc(value)}" maxlength="120" autocomplete="off" required aria-label="快捷方式名称">` : ""}
+      ${hasInput && !Array.isArray(fields) ? `<span class="dialog-field-row"><input id="shortcutDialogInput" value="${esc(value)}" maxlength="${Number(maxlength) || 120}" autocomplete="off"${recordHotkey ? "" : " required"} aria-label="${recordHotkey ? "热键" : "快捷方式名称"}"${hotkeyAttrs}>${browse ? browseButton("") : ""}</span>` : ""}
+      ${Array.isArray(fields) ? fields.map((field) => `
+        <label class="dialog-field">${esc(field.label)}
+          <span class="dialog-field-row">
+            <input data-dialog-field="${esc(field.key)}" value="${esc(field.value)}" maxlength="${Number(field.maxlength) || 1024}" autocomplete="off" spellcheck="false" aria-label="${esc(field.label)}" ${field.required ? "required" : ""}>
+            ${field.browse ? browseButton(field.key) : ""}
+          </span>
+          ${field.hint ? `<small class="field-hint">${esc(field.hint)}</small>` : ""}
+        </label>`).join("") : ""}
       <div class="shortcut-dialog-actions">
         <button type="button" class="ghost" data-dialog-cancel>取消</button>
         <button type="submit" class="${danger ? "danger" : "primary"}">${esc(confirmLabel)}</button>
@@ -2179,17 +3468,53 @@ function openShortcutDialog({ title, message = "", value = null, confirmLabel = 
       dialog.innerHTML = "";
       dialog.removeEventListener("click", onClick);
       dialog.removeEventListener("submit", onSubmit);
+      dialog.removeEventListener("input", clearFieldError);
       document.removeEventListener("keydown", onKeyDown, true);
       if (previousFocus instanceof HTMLElement) previousFocus.focus();
       resolve(result);
     };
+    // 必填项留空：就地标红、给一句提示，对话框不关、焦点回到那一栏。
+    const fieldError = document.createElement("small");
+    fieldError.className = "field-hint field-error";
+    fieldError.textContent = "请填写此字段。";
+    const markMissingField = (input) => {
+      input.setAttribute("aria-invalid", "true");
+      fieldError.remove();
+      // 有字段标签就挂在标签里（和原有的字段说明排在一起），单输入框则紧跟在输入行后面。
+      const holder = input.closest(".dialog-field");
+      if (holder) holder.append(fieldError);
+      else input.closest(".dialog-field-row")?.after(fieldError);
+      input.focus();
+    };
+    const clearFieldError = () => {
+      dialog.querySelectorAll('[aria-invalid="true"]').forEach((element) => element.removeAttribute("aria-invalid"));
+      fieldError.remove();
+    };
     const onClick = (event) => {
       event.stopPropagation();
+      const browseTarget = event.target.closest("[data-dialog-browse]");
+      if (browseTarget) {
+        browseForDialog(dialog, browseTarget.dataset.dialogBrowse);
+        return;
+      }
       if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish(null);
     };
     const onSubmit = (event) => {
       event.preventDefault();
       event.stopPropagation();
+      const missing = [...dialog.querySelectorAll("input[required]")].find((element) => !element.value.trim());
+      if (missing) {
+        markMissingField(missing);
+        return;
+      }
+      if (Array.isArray(fields)) {
+        const values = {};
+        dialog.querySelectorAll("[data-dialog-field]").forEach((element) => {
+          values[element.dataset.dialogField] = element.value;
+        });
+        finish(values);
+        return;
+      }
       finish(hasInput ? input.value : true);
     };
     const onKeyDown = (event) => {
@@ -2203,14 +3528,38 @@ function openShortcutDialog({ title, message = "", value = null, confirmLabel = 
     };
     dialog.addEventListener("click", onClick);
     dialog.addEventListener("submit", onSubmit);
+    dialog.addEventListener("input", clearFieldError);
     document.addEventListener("keydown", onKeyDown, true);
+    // 焦点落点：单输入框 → 它；多字段 → 第一个必填字段；纯确认框 → 取消（安全默认）。
+    const firstField = dialog.querySelector("[data-dialog-field][required]") || dialog.querySelector("[data-dialog-field]");
     if (input) {
       input.focus();
       input.select();
+    } else if (firstField) {
+      firstField.focus();
     } else {
       dialog.querySelector("[data-dialog-cancel]")?.focus();
     }
   });
+}
+
+// 对话框里的「浏览…」：弹系统文件选择框，把选中的路径填回对应输入框。
+async function browseForDialog(dialog, key) {
+  let picked = "";
+  try {
+    picked = await withNativeDialog(() => PickShortcutFile());
+  } catch (error) {
+    showToast(readableError(error), "error");
+    return;
+  }
+  // 选择框开着的时候对话框可能已被关闭。
+  if (!picked || !dialog.isConnected || dialog.hidden) return;
+  const input = key
+    ? dialog.querySelector(`[data-dialog-field="${CSS.escape(key)}"]`)
+    : dialog.querySelector("#shortcutDialogInput");
+  if (!input) return;
+  input.value = picked;
+  input.focus();
 }
 
 function baseName(path) {
@@ -2287,6 +3636,19 @@ function openScanCandidateDialog(item) {
         finish(null);
         return;
       }
+      // ↑↓ 在候选间移动，Enter 落在聚焦按钮上原生触发。
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = [...dialog.querySelectorAll(".candidate-item")];
+        if (items.length) {
+          event.preventDefault();
+          const index = items.indexOf(document.activeElement);
+          const next = event.key === "ArrowDown"
+            ? Math.min(items.length - 1, index + 1)
+            : Math.max(0, index <= 0 ? 0 : index - 1);
+          items[next].focus();
+        }
+        return;
+      }
       trapDialogFocus(dialog, event);
     };
     dialog.addEventListener("click", onClick);
@@ -2325,14 +3687,18 @@ function openPropertiesDialog(item) {
   const previousFocus = document.activeElement;
   const rows = [
     ["名称", item.name, item.name],
-    ["目标", shortcutTarget(item), shortcutTarget(item)],
-    ["参数", item.args, item.args],
+    ["目标", systemCommandFor(item) ? "" : shortcutTarget(item), systemCommandFor(item) ? "" : shortcutTarget(item)],
+    ["参数", systemCommandFor(item) ? "" : item.args, systemCommandFor(item) ? "" : item.args],
+    ["别名", item.aliases, item.aliases],
     ["分类", item.category || "默认", item.category || "默认"],
+    ["热键", item.hotkey, item.hotkey],
     ["来源", sourceLabel(item.sourceType), sourceLabel(item.sourceType)],
     ["启动次数", `${item.runCount} 次`, ""],
+    ["最后启动", item.lastRunAt || "从未启动", ""],
     ["添加时间", item.addedAt || "—", ""],
     ["数据库 ID", String(item.id), ""],
   ];
+  const command = systemCommandFor(item);
   dialog.innerHTML = `
     <div class="shortcut-dialog-card" role="dialog" aria-modal="true" aria-labelledby="propertiesTitle">
       <div class="shortcut-dialog-heading">
@@ -2340,6 +3706,7 @@ function openPropertiesDialog(item) {
         <div>
           <h2 id="propertiesTitle">属性</h2>
           <p>${esc(item.name)}</p>
+          ${command?.hint ? `<p>${esc(command.hint)}</p>` : ""}
         </div>
       </div>
       <dl class="properties-list">
@@ -2381,29 +3748,163 @@ function openPropertiesDialog(item) {
   document.addEventListener("keydown", onKeyDown, true);
 }
 
+// ---------- 添加网页搜索 ----------
+
+// 常用网站的搜索模板：[关键字, 名称, 网址]。关键字只是个起点，和已有的撞了可以改。
+const WEB_SEARCH_PRESETS = [
+  ["bing", "必应", "https://www.bing.com/search?q={q}"],
+  ["baidu", "百度", "https://www.baidu.com/s?wd={q}"],
+  ["g", "Google", "https://www.google.com/search?q={q}"],
+  ["ddg", "DuckDuckGo", "https://duckduckgo.com/?q={q}"],
+  ["gh", "GitHub", "https://github.com/search?q={q}"],
+  ["yt", "YouTube", "https://www.youtube.com/results?search_query={q}"],
+  ["bili", "哔哩哔哩", "https://search.bilibili.com/all?keyword={q}"],
+  ["zh", "知乎", "https://www.zhihu.com/search?type=content&q={q}"],
+  ["tb", "淘宝", "https://s.taobao.com/search?q={q}"],
+  ["jd", "京东", "https://search.jd.com/Search?keyword={q}"],
+  ["wiki", "维基百科", "https://zh.wikipedia.org/w/index.php?search={q}"],
+  ["mdn", "MDN", "https://developer.mozilla.org/zh-CN/search?q={q}"],
+  ["so", "Stack Overflow", "https://stackoverflow.com/search?q={q}"],
+  ["npm", "npm", "https://www.npmjs.com/search?q={q}"],
+];
+
+// openWebSearchDialog 「添加网页搜索」：加一条网址带 {q} 的网页快捷方式，别名就是它的关键字。
+// 常用网站点一下就填好三栏，也可以自己填。取消时什么都不做。
+async function openWebSearchDialog() {
+  const dialog = document.querySelector("#shortcutDialog");
+  if (!dialog) return;
+  const previousFocus = document.activeElement;
+  dialog.innerHTML = `
+    <form class="shortcut-dialog-card is-wide" role="dialog" aria-modal="true" aria-labelledby="webSearchTitle" novalidate>
+      <div class="shortcut-dialog-heading">
+        <span class="shortcut-dialog-icon"><i data-lucide="globe"></i></span>
+        <div>
+          <h2 id="webSearchTitle">添加网页搜索</h2>
+          <p>加好之后，在搜索框里输入「关键字 要搜的内容」就直接去那个网站搜，比如 gh wails。它就是一条网页快捷方式：别名是关键字，网址里的 {q} 是搜索内容的位置。</p>
+        </div>
+      </div>
+      <div class="preset-chips" role="group" aria-label="常用网站">
+        ${WEB_SEARCH_PRESETS.map((preset, index) => `<button type="button" class="preset-chip" data-preset="${index}">${esc(preset[1])}</button>`).join("")}
+      </div>
+      <label class="dialog-field">名称
+        <span class="dialog-field-row"><input data-dialog-field="name" maxlength="120" autocomplete="off" spellcheck="false" aria-label="名称" placeholder="留空则用关键字"></span>
+      </label>
+      <label class="dialog-field">关键字
+        <span class="dialog-field-row"><input data-dialog-field="keyword" maxlength="40" autocomplete="off" spellcheck="false" aria-label="关键字" required></span>
+        <small class="field-hint">一个词，中间不能有空格。搜索框里输入「关键字 内容」就会在这个网站里搜索。</small>
+      </label>
+      <label class="dialog-field">搜索网址
+        <span class="dialog-field-row"><input data-dialog-field="url" maxlength="2000" autocomplete="off" spellcheck="false" aria-label="搜索网址" required placeholder="https://www.bing.com/search?q={q}"></span>
+        <small class="field-hint">用 {q} 标出搜索内容放哪儿。不知道怎么写：在那个网站搜一个词，把地址栏里搜索词的位置换成 {q}。</small>
+      </label>
+      <div class="shortcut-dialog-actions">
+        <button type="button" class="ghost" data-dialog-cancel>取消</button>
+        <button type="submit" class="primary"><i data-lucide="plus"></i><span>添加</span></button>
+      </div>
+    </form>
+  `;
+  dialog.hidden = false;
+  drawActionIcons();
+  const field = (key) => dialog.querySelector(`[data-dialog-field="${key}"]`);
+  const addButton = dialog.querySelector("button[type=submit]");
+  const clearErrors = () => {
+    dialog.querySelectorAll('[aria-invalid="true"]').forEach((element) => element.removeAttribute("aria-invalid"));
+    dialog.querySelectorAll(".field-error").forEach((element) => element.remove());
+  };
+  const showError = (input, message) => {
+    clearErrors();
+    const error = document.createElement("small");
+    error.className = "field-hint field-error";
+    error.textContent = message;
+    input.closest(".dialog-field")?.append(error);
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+  };
+
+  return new Promise((resolve) => {
+    const finish = () => {
+      dialog.hidden = true;
+      dialog.innerHTML = "";
+      dialog.removeEventListener("click", onClick);
+      dialog.removeEventListener("input", clearErrors);
+      dialog.removeEventListener("submit", onSubmit);
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
+      resolve();
+    };
+    const onClick = (event) => {
+      event.stopPropagation();
+      const chip = event.target.closest("[data-preset]");
+      if (chip) {
+        const preset = WEB_SEARCH_PRESETS[Number(chip.dataset.preset)];
+        if (!preset) return;
+        field("name").value = preset[1];
+        field("keyword").value = preset[0];
+        field("url").value = preset[2];
+        dialog.querySelectorAll("[data-preset]").forEach((item) => item.classList.toggle("active", item === chip));
+        clearErrors();
+        return;
+      }
+      if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish();
+    };
+    const onSubmit = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      clearErrors();
+      const name = field("name").value.trim();
+      const keyword = field("keyword").value.trim();
+      const url = field("url").value.trim();
+      if (!keyword) return showError(field("keyword"), "请填写关键字。");
+      if (!url) return showError(field("url"), "请填写搜索网址。");
+      if (!/^https?:\/\//i.test(url)) return showError(field("url"), "网址要以 http:// 或 https:// 开头。");
+      if (!SEARCH_PLACEHOLDER.test(url)) return showError(field("url"), "网址里要用 {q} 标出搜索内容的位置。");
+      addButton.disabled = true;
+      try {
+        const created = await AddWebSearch(name, keyword, url);
+        finish();
+        await refreshAll();
+        showToast(`已添加“${created.name}”：输入「${keyword.toLowerCase()} 内容」就在这个网站里搜索`);
+      } catch (error) {
+        addButton.disabled = false;
+        showToast(readableError(error), "error");
+      }
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish();
+        return;
+      }
+      trapDialogFocus(dialog, event);
+    };
+    dialog.addEventListener("click", onClick);
+    dialog.addEventListener("input", clearErrors);
+    dialog.addEventListener("submit", onSubmit);
+    document.addEventListener("keydown", onKeyDown, true);
+    field("keyword").focus();
+  });
+}
+
 // ---------- 手动添加快捷方式 ----------
 
 async function openManualAddDialog() {
-  const name = await openShortcutDialog({
+  // 单对话框双字段：名称可留空（自动取文件名），少一步来回。
+  const values = await openShortcutDialog({
     title: "添加快捷方式",
-    message: "第一步：输入显示名称（留空则用文件名）。",
-    value: "",
-    confirmLabel: "下一步",
+    message: "程序、文件夹、.lnk 和 http(s) 网址都能加；名称留空则自动取文件名。关机、设置页这类系统命令在空白处右键「添加系统命令」。",
+    fields: [
+      { key: "name", label: "名称", value: "", maxlength: 120 },
+      { key: "target", label: "目标（程序 / 文件夹 / 网址）", value: "", browse: true, required: true, hint: "可以点「浏览…」选择文件，网址直接粘贴。" },
+    ],
+    confirmLabel: "添加",
     icon: "plus",
   });
-  if (name === null) return;
-  const target = await openShortcutDialog({
-    title: "添加快捷方式",
-    message: "第二步：输入 exe / lnk 完整路径或 http(s) 网址。",
-    value: "",
-    confirmLabel: "添加",
-    icon: "file-output",
-  });
-  if (target === null) return;
-  const cleanTarget = String(target).trim();
-  if (!cleanTarget) return showToast("已取消：目标路径为空", "error");
+  if (values === null) return;
+  const cleanTarget = String(values.target || "").trim();
+  if (!cleanTarget) return showToast("目标不能为空", "error");
   try {
-    const created = await AddManualShortcut(String(name).trim(), cleanTarget, "");
+    const created = await AddManualShortcut(String(values.name || "").trim(), cleanTarget, "");
     await refreshAll();
     showToast(`已添加“${created.name}”到「${created.category}」`);
   } catch (error) {
@@ -2411,11 +3912,180 @@ async function openManualAddDialog() {
   }
 }
 
+// ---------- 添加系统命令 ----------
+
+// 右键空白处 / 空状态的「添加系统命令」：从系统命令库（后端定义）里勾选要加的。
+async function addSystemCommandsAction() {
+  const ids = await openSystemCommandDialog();
+  if (!ids?.length) return;
+  try {
+    const added = await AddSystemCommands(ids);
+    await refreshAll();
+    showToast(added ? `已添加 ${added} 个系统命令到「系统工具」` : "勾选的系统命令都已经在快捷页里");
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+}
+
+// 「添加系统命令」对话框：按分组列出全部系统命令，带图标和一句说明；已经在快捷页里的置灰不可勾。
+// 顶部一个筛选框，按名称 / 关键字过滤。返回勾选的 ID 列表，取消返回 null。
+function openSystemCommandDialog() {
+  const dialog = document.querySelector("#shortcutDialog");
+  if (!dialog) return Promise.resolve(null);
+  const library = state.systemCommands;
+  const previousFocus = document.activeElement;
+  const alreadyAdded = new Set(
+    state.shortcuts
+      .filter((item) => item.sourceType === "system")
+      .map((item) => systemCommandFor(item)?.id)
+      .filter(Boolean)
+  );
+  const groups = [...new Set(library.map((command) => command.group))];
+  const picked = new Set();
+  // 扫描开始菜单时已经扫进来一批同名的普通快捷方式（任务管理器、设置、注册表编辑器……）。
+  // 系统命令版仍然可以加（目标更稳、带别名），但标出来，免得不知不觉加出两个同名磁贴。
+  const existingNames = new Set(
+    state.shortcuts
+      .filter((item) => item.sourceType !== "system")
+      .map((item) => String(item.name || "").trim().toLowerCase())
+  );
+
+  dialog.innerHTML = `
+    <div class="shortcut-dialog-card is-wide" role="dialog" aria-modal="true" aria-labelledby="systemCommandTitle">
+      <div class="shortcut-dialog-heading">
+        <span class="shortcut-dialog-icon"><i data-lucide="settings"></i></span>
+        <div>
+          <h2 id="systemCommandTitle">添加系统命令</h2>
+          <p>关机、锁屏、任务管理器、各种系统工具和设置页。加进来之后能搜索、设热键、拖到任意分类。</p>
+        </div>
+      </div>
+      <input id="systemCommandFilter" class="syscmd-filter" placeholder="筛选：名称或关键字，比如 关机 / shutdown" autocomplete="off" spellcheck="false" aria-label="筛选系统命令">
+      <div class="syscmd-list" id="systemCommandList"></div>
+      <div class="shortcut-dialog-actions">
+        <button type="button" class="ghost" data-dialog-cancel>取消</button>
+        <button type="button" class="primary" id="systemCommandAdd" disabled><i data-lucide="plus"></i><span>添加</span></button>
+      </div>
+    </div>
+  `;
+  dialog.hidden = false;
+  drawActionIcons();
+  const list = dialog.querySelector("#systemCommandList");
+  const filterInput = dialog.querySelector("#systemCommandFilter");
+  const addButton = dialog.querySelector("#systemCommandAdd");
+
+  const syncAddButton = () => {
+    const count = picked.size;
+    addButton.disabled = count === 0;
+    addButton.querySelector("span").textContent = count ? `添加（${count}）` : "添加";
+  };
+  const rowMarkup = (command) => {
+    const added = alreadyAdded.has(command.id);
+    const duplicate = !added && existingNames.has(String(command.name || "").trim().toLowerCase());
+    const note = added
+      ? `<span class="syscmd-added">已添加</span>`
+      : duplicate
+        ? `<span class="syscmd-duplicate" title="快捷页里已有一项叫这个名字">已有同名项</span>`
+        : "";
+    return `
+      <label class="syscmd-item ${added ? "is-added" : ""}" title="${esc(command.hint || command.name)}">
+        <input type="checkbox" class="syscmd-check" value="${esc(command.id)}" ${added ? "disabled" : ""} aria-label="${esc(command.name)}">
+        <span class="syscmd-icon">${appIcon(command.name, "系统工具", "")}</span>
+        <span class="syscmd-copy"><strong>${esc(command.name)}</strong>${command.hint ? `<span>${esc(command.hint)}</span>` : ""}</span>
+        ${note}
+      </label>
+    `;
+  };
+  const renderList = () => {
+    const keyword = filterInput.value.trim().toLowerCase();
+    const sections = groups.map((group) => {
+      const commands = library.filter((command) => command.group === group
+        && (!keyword || `${command.name} ${command.id} ${command.aliases || ""}`.toLowerCase().includes(keyword)));
+      return commands.length ? `<section class="syscmd-group"><h3>${esc(group)}</h3>${commands.map(rowMarkup).join("")}</section>` : "";
+    }).join("");
+    list.innerHTML = sections || `<div class="syscmd-empty">没有匹配的系统命令</div>`;
+    list.querySelectorAll(".syscmd-check").forEach((box) => { box.checked = picked.has(box.value); });
+    paintSystemCommandIcons(list);
+  };
+
+  return new Promise((resolve) => {
+    const finish = (result) => {
+      dialog.hidden = true;
+      dialog.innerHTML = "";
+      dialog.removeEventListener("click", onClick);
+      dialog.removeEventListener("change", onChange);
+      dialog.removeEventListener("input", onInput);
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
+      resolve(result);
+    };
+    const onClick = (event) => {
+      event.stopPropagation();
+      if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish(null);
+    };
+    const onChange = (event) => {
+      const box = event.target.closest(".syscmd-check");
+      if (!box) return;
+      if (box.checked) picked.add(box.value);
+      else picked.delete(box.value);
+      syncAddButton();
+    };
+    const onInput = (event) => {
+      if (event.target === filterInput) renderList();
+    };
+    const onSubmit = () => {
+      if (picked.size) finish([...picked]);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+        return;
+      }
+      // 筛选框里回车：有勾选就添加（和其余对话框的回车提交一致）。
+      if (event.key === "Enter" && event.target === filterInput) {
+        event.preventDefault();
+        onSubmit();
+        return;
+      }
+      trapDialogFocus(dialog, event);
+    };
+    // 「添加」按钮：点击事件走 dialog 的 onClick，单独接在按钮上。
+    addButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onSubmit();
+    });
+    dialog.addEventListener("click", onClick);
+    dialog.addEventListener("change", onChange);
+    dialog.addEventListener("input", onInput);
+    document.addEventListener("keydown", onKeyDown, true);
+    renderList();
+    filterInput.focus();
+  });
+}
+
+// 系统命令的图标走和快捷方式同一条提取管线（GetIconBase64，按 sys:<id> 取、带缓存）。
+function paintSystemCommandIcons(scope) {
+  if (typeof GetIconBase64 !== "function") return;
+  scope.querySelectorAll(".syscmd-icon .app-icon").forEach((slot) => {
+    const id = slot.closest(".syscmd-item")?.querySelector(".syscmd-check")?.value || "";
+    const command = state.systemCommandsById[id];
+    if (!command) return;
+    GetIconBase64(`sys:${command.id}`, "", "system", command.name).then((icon) => {
+      if (!icon || !slot.isConnected) return;
+      slot.classList.add("native-icon");
+      slot.innerHTML = `<img class="app-icon-img" src="${esc(icon)}" alt="" decoding="async">`;
+    }).catch(() => {});
+  });
+}
+
 async function runScan() {
   state.busy = true;
   state.scanStopping = false;
   state.scanProgress = { phase: "", found: 0, current: "", done: false };
   // 清空上一轮结果，否则流式追加会和旧列表混在一起。
+  state.scanFilter = "";
+  try { sessionStorage.removeItem(scanCacheKey); } catch (_) {}
   state.scanResults = [];
   state.includeStartMenu = document.querySelector("#scanStartMenu")?.checked ?? state.includeStartMenu;
   state.includeUWP = document.querySelector("#scanUWP")?.checked ?? state.includeUWP;
@@ -2444,6 +4114,8 @@ async function runScan() {
     state.scanStopping = false;
     state.scanProgress = null;
     render();
+    // 结果多时让用户马上过滤。
+    if (state.scanResults.length) document.querySelector("#scanFilter")?.focus();
   }
 }
 
@@ -2457,7 +4129,14 @@ let scanResultsTimer = null;
 
 function handleScanResults(batch) {
   if (!state.busy || !Array.isArray(batch) || !batch.length) return;
-  state.scanResults.push(...batch);
+  // 后端同名去重是「高优先级替换低优先级」；镜像这个语义，
+  // 否则被替换的旧项会在列表里残留到扫描结束。
+  for (const item of batch) {
+    const key = String(item.name || "").toLowerCase();
+    const index = state.scanResults.findIndex((existing) => String(existing.name || "").toLowerCase() === key);
+    if (index >= 0) state.scanResults.splice(index, 1, item);
+    else state.scanResults.push(item);
+  }
   queueScanResultsRender();
 }
 
@@ -2473,6 +4152,7 @@ function queueScanResultsRender() {
 function renderScanResults() {
   const body = document.querySelector("#scanResultsBody");
   if (!body) return;
+  persistScanSession();
   body.innerHTML = scanTable();
   drawActionIcons();
   const count = document.querySelector("#scanResultCount");
@@ -2529,6 +4209,7 @@ async function addScanResults() {
   if (!selectedScanCount()) return showToast("请先选择要加入的项目");
   const count = await AddScanResults(state.scanResults);
   state.scanResults = [];
+  try { sessionStorage.removeItem(scanCacheKey); } catch (_) {}
   await refreshAll();
   showToast(`已加入 ${count} 项`);
 }
@@ -2538,7 +4219,24 @@ async function generateShortcuts() {
   const report = await GenerateShortcutsFromScan(state.scanResults, state.outputPath || "", true);
   state.scanResults = [];
   await refreshAll();
-  showToast(`已生成 ${report.created} 个，入库 ${report.added} 个`);
+  const failures = Array.isArray(report.failures) ? report.failures : [];
+  const openDir = {
+    label: "打开目录",
+    run: async () => {
+      try {
+        await OpenOutputDir();
+      } catch (error) {
+        showToast(readableError(error), "error");
+      }
+    },
+  };
+  if (failures.length) {
+    // 失败详情较长，转发到后端日志；Toast 只给计数引导去查。
+    failures.forEach((item) => reportFrontendError(`生成失败: ${item}`));
+    showToast(`已生成 ${report.created} 个，${failures.length} 个失败（详见日志）`, "error", openDir);
+    return;
+  }
+  showToast(`已生成 ${report.created} 个，入库 ${report.added} 个`, "success", openDir);
 }
 
 async function createCategory() {
@@ -2568,6 +4266,8 @@ async function deleteCategoryAction() {
   });
   if (!confirmed) return;
   await DeleteCategory(name);
+  // 正在筛这个分类时它已不存在，回"全部"避免落在空结果里。
+  if (state.selectedCategory === name) state.selectedCategory = "全部";
   await refreshAll();
   showToast("分类已删除");
 }
@@ -2578,9 +4278,138 @@ async function autoClassify() {
   showToast(`已更新 ${count} 项`);
 }
 
+// ---------- AI 模型 ----------
+
+async function loadAISettings() {
+  state.ai = { ...state.ai, ...(await GetAISettings()) };
+}
+
+// 测试连接用的是页面上此刻填的内容（未必已保存）；密钥留空时后端会用已存的那把。
+function aiFormValues() {
+  return {
+    baseUrl: document.querySelector("#aiBaseUrl")?.value.trim() || "",
+    model: document.querySelector("#aiModel")?.value.trim() || "",
+    apiKey: document.querySelector("#aiApiKey")?.value.trim() || "",
+    hasKey: state.ai.hasKey,
+    keyHint: state.ai.keyHint,
+    clearKey: false,
+  };
+}
+
+function setAIStatus(text, tone = "") {
+  const node = document.querySelector("#aiStatus");
+  if (!node) return;
+  node.textContent = text;
+  node.className = `ai-status${tone ? ` is-${tone}` : ""}`;
+}
+
+async function testAIConnection() {
+  if (state.ai.testing) return;
+  state.ai.testing = true;
+  const button = document.querySelector("#aiTest");
+  if (button) button.disabled = true;
+  setAIStatus("正在连接…", "pending");
+  try {
+    const reply = await TestAISettings(aiFormValues());
+    setAIStatus(`连接成功，模型回复：${reply}`, "ok");
+  } catch (error) {
+    setAIStatus(`连接失败：${readableError(error)}`, "error");
+  } finally {
+    state.ai.testing = false;
+    if (button) button.disabled = false;
+  }
+}
+
+async function saveAIConnection() {
+  try {
+    state.ai = { ...state.ai, ...(await SaveAISettings(aiFormValues())) };
+    render();
+    showToast(`已保存：${state.ai.model || "未配置"}`);
+  } catch (error) {
+    setAIStatus(`没有保存：${readableError(error)}`, "error");
+  }
+}
+
+function toggleAIKeyVisibility() {
+  const input = document.querySelector("#aiApiKey");
+  if (input) input.type = input.type === "password" ? "text" : "password";
+}
+
+async function clearAIKey() {
+  const confirmed = await openShortcutDialog({
+    title: "删除已保存的密钥？",
+    message: "删除后云端服务会连接失败，直到重新填写。",
+    confirmLabel: "删除",
+    danger: true,
+    icon: "trash-2",
+  });
+  if (!confirmed) return;
+  try {
+    state.ai = { ...state.ai, ...(await SaveAISettings({ ...aiFormValues(), apiKey: "", clearKey: true })) };
+    render();
+    showToast("已删除密钥");
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+}
+
+async function runAIClassify() {
+  const total = state.shortcuts.length;
+  if (!total) {
+    showToast("没有可分类的快捷方式");
+    return;
+  }
+  const confirmed = await openShortcutDialog({
+    title: "用 AI 重新分类？",
+    message: `会把 ${total} 个快捷方式的名称、程序文件名和现有分类发给已配置的模型，并改写它们现在的分类（判断不了的保持不变）。`,
+    confirmLabel: "开始",
+    icon: "brain-circuit",
+  });
+  if (!confirmed) return;
+  const button = document.querySelector("#aiClassify");
+  const label = button?.querySelector("span");
+  if (button) button.disabled = true;
+  if (label) label.textContent = "正在分类…";
+  try {
+    const result = await AIClassify();
+    await refreshAll();
+    showToast(`AI 已归类 ${result.total} 项，其中 ${result.changed} 项换了分类`);
+  } catch (error) {
+    await refreshAll();
+    showToast(readableError(error), "error");
+  }
+}
+
+// 后端每写完一批推一次进度；一批在写的时候每秒也推一次模型已经输出了多少字——
+// 本机模型一批要跑几分钟，得让人看得出它还活着。
+function handleAIClassifyProgress(progress) {
+  const label = document.querySelector("#aiClassify span");
+  if (!label) return;
+  const done = progress?.done ?? 0;
+  const total = progress?.total ?? 0;
+  const chars = progress?.chars ?? 0;
+  const writing = chars > 0 ? `，正在写第 ${done + 1} 批（已输出 ${chars} 字）` : "";
+  label.textContent = `已完成 ${done}/${total} 批${writing}`;
+}
+
 async function resolveOutput() {
   state.outputPath = await ResolveOutputPath(document.querySelector("#outputPathInput")?.value || "");
   render();
+}
+
+
+// 系统目录选择对话框选输出目录；取消则不动。
+async function pickOutputFolder() {
+  try {
+    const picked = await withNativeDialog(() => PickOutputFolder());
+    if (!picked) return;
+    state.outputPath = picked;
+    const input = document.querySelector("#outputPathInput");
+    if (input) input.value = picked;
+    showToast("输出目录已选择，记得保存");
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
 }
 
 async function saveOutput() {
@@ -2603,15 +4432,18 @@ async function analyzeDuplicates() {
   try {
     state.dedupGroups = (await AnalyzeDuplicates(state.dedupThreshold)).groups || [];
     state.dedupCollapsed.clear();
-    render();
+    resetDedupChecked();
+    persistDedupSession();
     showToast(`发现 ${state.dedupGroups.length} 组`);
   } finally {
+    // 成功失败都要收尾重绘，否则出错时按钮永远停在「分析中…」。
     state.dedupBusy = false;
+    render();
   }
 }
 
 async function cleanDuplicates() {
-  const ids = [...document.querySelectorAll(".dedup-del:checked")].map((item) => Number(item.dataset.id));
+  const ids = [...state.dedupChecked];
   if (!ids.length) return showToast("请先勾选要清理的项目");
   const confirmed = await openShortcutDialog({
     title: `清理 ${ids.length} 项重复快捷方式？`,
@@ -2623,13 +4455,13 @@ async function cleanDuplicates() {
   if (!confirmed) return;
   const count = await RemoveDuplicateShortcuts(ids);
   state.dedupGroups = [];
+  state.dedupChecked.clear();
+  try { sessionStorage.removeItem(dedupCacheKey); } catch (_) {}
   await refreshAll();
   showToast(`已清理 ${count} 项`, "success", {
     label: "撤销",
     run: async () => {
-      for (const id of ids) {
-        await UndoDeleteShortcut(id);
-      }
+      await UndoDeleteShortcuts(ids);
       await refreshAll();
       showToast("已恢复");
     },
@@ -2651,13 +4483,34 @@ async function saveRules() {
 
 async function backupData() {
   const report = await BackupDatabase();
-  showToast(`已备份到 ${report.path}`);
+  // 只报文件名（完整路径往往比提示框还长），想看位置点「打开目录」。
+  showToast(`已备份 ${baseName(report.path)}`, "success", {
+    label: "打开目录",
+    run: async () => {
+      try {
+        await OpenBackupsDir();
+      } catch (error) {
+        showToast(readableError(error), "error");
+      }
+    },
+  });
+  await loadBackups();
+  if (state.view === "data") render();
 }
 
 async function exportData() {
-  const report = await ExportData();
+  const report = await withNativeDialog(() => ExportData());
   if (report.cancelled) return showToast("已取消导出");
-  showToast(`已导出 ${report.shortcuts} 个快捷方式到 ${report.path}`);
+  showToast(`已导出 ${report.shortcuts} 个快捷方式`, "success", {
+    label: "打开位置",
+    run: async () => {
+      try {
+        await RevealPath(report.path);
+      } catch (error) {
+        showToast(readableError(error), "error");
+      }
+    },
+  });
 }
 
 async function importData() {
@@ -2668,7 +4521,7 @@ async function importData() {
     icon: "folder-input",
   });
   if (!confirmed) return;
-  const report = await ImportData();
+  const report = await withNativeDialog(() => ImportData());
   if (report.cancelled) return showToast("已取消导入");
   await refreshAll();
   showToast(`导入完成：新增 ${report.added} 项，跳过 ${report.skipped} 项${report.categories ? ` · 涉及 ${report.categories} 个分类` : ""}`);
@@ -2677,11 +4530,23 @@ async function importData() {
 async function vacuumDB() {
   const report = await VacuumDatabase();
   const saved = report.sizeBefore - report.sizeAfter;
-  showToast(`整理完成（${report.Integrity === "ok" ? "完整性 ok" : report.Integrity}）${saved > 0 ? `，释放 ${formatSize(saved)}` : ""}`);
+  // 绑定返回的是 JSON 字段名（integrity），不是 Go 字段名。
+  const integrity = report.integrity === "ok" ? "完整性 ok" : report.integrity || "未检查";
+  showToast(`整理完成（${integrity}）${saved > 0 ? `，释放 ${formatSize(saved)}` : ""}`);
+  // 占用行展示的是整理前后的数字，顺手刷新。
+  await loadBackups();
+  if (state.view === "data") render();
 }
 
 async function checkBroken() {
-  state.broken = await GetBrokenShortcuts();
+  // 枚举应用列表要几秒钟：先把按钮换成"检测中"并禁用，免得被连点。
+  state.brokenScanning = true;
+  render();
+  try {
+    state.broken = await GetBrokenShortcuts();
+  } finally {
+    state.brokenScanning = false;
+  }
   render();
   showToast(state.broken.total ? `发现 ${state.broken.total} 项失效条目` : "没有失效条目，一切正常", state.broken.total ? "error" : "success");
 }
@@ -2704,9 +4569,7 @@ async function cleanBroken() {
   showToast(`已清理 ${ids.length} 项`, "success", {
     label: "撤销",
     run: async () => {
-      for (const id of ids) {
-        await UndoDeleteShortcut(id);
-      }
+      await UndoDeleteShortcuts(ids);
       await refreshAll();
       showToast("已恢复");
     },
@@ -2754,12 +4617,11 @@ async function batchMoveSelected() {
   const category = document.querySelector("#batchCategory")?.value || "";
   const ids = [...state.rowSelection];
   if (!category) return showToast("请先选择目标分类");
-  for (const id of ids) {
-    await UpdateShortcutCategory(id, category);
-  }
+  // 单次调用、单事务：中途失败不会出现只移了一半的情况。
+  const moved = await BatchMoveShortcuts(ids, category);
   state.rowSelection.clear();
   await refreshAll();
-  showToast(`已把 ${ids.length} 项移动到「${category}」`);
+  showToast(moved ? `已把 ${moved} 项移动到「${category}」` : `所选条目已经在「${category}」`);
 }
 
 async function batchDeleteSelected() {
@@ -2773,17 +4635,13 @@ async function batchDeleteSelected() {
     icon: "trash-2",
   });
   if (!confirmed) return;
-  for (const id of ids) {
-    await DeleteShortcut(id);
-  }
+  const count = await BatchDeleteShortcuts(ids);
   state.rowSelection.clear();
   await refreshAll();
-  showToast(`已移除 ${ids.length} 项`, "success", {
+  showToast(`已移除 ${count} 项`, "success", {
     label: "撤销",
     run: async () => {
-      for (const id of ids) {
-        await UndoDeleteShortcut(id);
-      }
+      await UndoDeleteShortcuts(ids);
       await refreshAll();
       showToast("已恢复");
     },
@@ -2809,6 +4667,7 @@ async function persistSetting(key, value) {
   bundle.settings[key] = value;
   await SaveSettingsBundle(bundle);
   state.settings = bundle;
+  rememberEarlyPreferences();
 }
 
 // 热键由后端注册，冲突时后端会抛错，这里回滚输入框并提示。
@@ -2818,18 +4677,66 @@ async function saveHotkey(input) {
   if (value === previous) return;
   try {
     await persistSetting("hotkey", value);
-    showToast(`全局热键已设为 ${value}`);
+    // 清空等于回到默认组合键。
+    const shown = value || "Ctrl+Alt+G";
+    showToast(state.hotkeyEnabled ? `全局热键已设为 ${shown}` : `组合键已保存为 ${shown}（全局热键当前停用）`);
   } catch (error) {
     input.value = previous;
+    // 后端已把注册失败的热键回滚成旧值；前端的设置副本也要跟着回滚，
+    // 否则之后每次保存设置都会带着这个冲突的热键再失败一次。
+    if (state.settings?.settings) state.settings.settings.hotkey = previous;
     showToast(readableError(error), "error");
   }
 }
 
-function table(headers, rows) {
+// 全局热键的开关。新组合键被别的程序占了、或者和某条快捷方式自己的热键相同时，后端会拒绝并回滚；
+// 这里把设置重新读一遍再重画，让开关和输入框回到真实状态。
+async function saveHotkeyEnabled(input) {
+  const enabled = input.checked;
+  try {
+    await persistSetting("hotkey_enabled", enabled ? "true" : "false");
+    state.hotkeyEnabled = enabled;
+    const hint = document.getElementById("hotkeyHint");
+    if (hint) hint.textContent = hotkeyHintText();
+    showToast(enabled ? "全局热键已启用" : "全局热键已停用");
+  } catch (error) {
+    await loadSettings();
+    renderShell();
+    showToast(readableError(error), "error");
+  }
+}
+
+function hotkeyHintText() {
+  const pause = "要暂时停用全部热键（比如玩游戏时），右键托盘图标 →「暂停全部热键」。";
+  return state.hotkeyEnabled
+    ? `在任何程序里按下即可唤出 GGDesk。按下组合键直接录制，回车生效。${pause}`
+    : "全局热键已停用，组合键留着；打开「启用全局热键」即可恢复。";
+}
+
+// 「唤出位置」下面那句提示。
+function popupPositionHintText() {
+  if (state.popupPosition === "cursor") return "多显示器时不用去找窗口：鼠标在哪块屏，窗口就出现在那块屏的正中。";
+  if (state.popupPosition === "center") return "每次唤出都出现在主屏幕正中，和上次关掉时的位置无关。";
+  return "窗口留在上次关掉时的位置；多显示器可以改成跟着鼠标走。";
+}
+
+// 「关闭按钮行为」下面那句提示。收进托盘时窗口从任务栏上消失，要说清楚去哪儿了、怎么唤回、怎么退出。
+function closeActionHintText() {
+  return state.closeAction === "hide"
+    ? "点关闭按钮或按 Alt+F4 只是把窗口收进托盘：点任务栏右下角的 GGDesk 图标、或按全局热键唤回（Windows 11 的图标可能在「显示隐藏的图标」里）。要退出请用托盘图标的右键菜单。"
+    : "点关闭按钮或按 Alt+F4 退出程序；也可以改成「最小化到托盘」，在后台待命。";
+}
+
+function handleHotkeyLaunchError(message) {
+  showToast(message ? readableError(message) : "热键启动失败", "error");
+}
+
+function table(headers, rows, className = "") {
+  // 表头项可以写成 [文字, 类名]，给个别列挂类（比如窄窗口下要藏起来的路径列）。
   return `
     <div class="table-wrap">
-      <table>
-        <thead><tr>${headers.map((item) => `<th>${esc(item)}</th>`).join("")}</tr></thead>
+      <table${className ? ` class="${className}"` : ""}>
+        <thead><tr>${headers.map((item) => Array.isArray(item) ? `<th class="${item[1]}">${esc(item[0])}</th>` : `<th>${esc(item)}</th>`).join("")}</tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -2877,17 +4784,82 @@ function launcherColumnCount() {
   return Math.max(1, ...perRow.values());
 }
 
-function renderLauncherResults() {
+function renderLauncherResults({ slide = false } = {}) {
   const results = document.querySelector(".launcher-results");
   if (!results) {
     render();
     return;
   }
   results.setAttribute("aria-busy", String(state.loading));
-  results.innerHTML = shortcutResultsMarkup();
+  // 图标画在内层容器里整体重绘，外层的「透镜」不被动到，换格时才能从上一格滑过去。
+  (results.querySelector(".launcher-tiles") || results).innerHTML = shortcutResultsMarkup();
   document.querySelector(".launcher-search")?.classList.toggle("is-loading", state.loading);
   drawActionIcons();
   if (!state.loading) observeShortcutIcons(state.shortcutRequest);
+  positionTileLens(!slide);
+}
+
+function tileLensTarget() {
+  const results = document.querySelector(".launcher-results");
+  if (!results || state.loading) return null;
+  // 提示条不是可点的条目，透镜不落到它上面。
+  if (lensFollowsPointer) {
+    // 在图标之间的缝隙里移动时先留在原处，免得透镜一路闪烁。
+    const hovered = results.querySelector(".launcher-result:hover:not(.is-note)");
+    return hovered || (lensTile?.isConnected ? lensTile : null);
+  }
+  return results.querySelector(`.launcher-result[data-index="${state.activeIndex}"]:not(.is-note)`);
+}
+
+// instant=true 用于筛选、重绘这类整体变化：透镜直接落位，不做滑动。
+function positionTileLens(instant = false) {
+  const results = document.querySelector(".launcher-results");
+  if (results && tileLens.parentElement !== results) results.appendChild(tileLens);
+  const target = results ? tileLensTarget() : null;
+  if (instant) tileLens.style.transition = "none";
+  tileLens.classList.toggle("is-visible", Boolean(target));
+  lensTile = target;
+  if (target) {
+    tileLens.style.transform = `translate(${target.offsetLeft}px, ${target.offsetTop}px)`;
+    tileLens.style.width = `${target.offsetWidth}px`;
+    tileLens.style.height = `${target.offsetHeight}px`;
+  }
+  if (instant) {
+    // 先按「无过渡」把位置落定，之后的移动才重新带动画。
+    void tileLens.offsetWidth;
+    tileLens.style.transition = "";
+  }
+}
+
+function trackTileLensPointer(event) {
+  const tile = event.target.closest?.(".launcher-result");
+  if (!tile || tile === lensTile || tile.classList.contains("is-note")) return;
+  lensFollowsPointer = true;
+  positionTileLens();
+}
+
+function releaseTileLensPointer(event) {
+  const from = event.target.closest?.(".launcher-results");
+  const to = event.relatedTarget?.closest?.(".launcher-results");
+  if (from && !to) {
+    lensFollowsPointer = false;
+    positionTileLens();
+  }
+}
+
+// 玻璃工具栏上的高光跟着鼠标走，像光从表面掠过。
+let sheenFrame = 0;
+function trackToolbarSheen(event) {
+  const bar = event.target.closest?.(".launcher-toolbar");
+  if (!bar) return;
+  const rect = bar.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  cancelAnimationFrame(sheenFrame);
+  sheenFrame = requestAnimationFrame(() => {
+    bar.style.setProperty("--sheen-x", `${x}px`);
+    bar.style.setProperty("--sheen-y", `${y}px`);
+  });
 }
 
 function disconnectIconObserver() {
@@ -2904,7 +4876,8 @@ function resetIconWork() {
 function observeShortcutIcons(request) {
   disconnectIconObserver();
   if (state.view !== "quick" || state.loading || typeof GetIconBase64 !== "function") return;
-  const itemsByID = new Map(state.shortcuts.map((item) => [String(item.id), item]));
+  // 文件、窗口的直达结果带着自己的路径，照常取图标；其余直达结果没有图标资源，不用观察。
+  const itemsByID = new Map(state.shortcuts.filter((item) => !item.quick || item.exePath).map((item) => [String(item.id), item]));
   const nodes = [...document.querySelectorAll(".launcher-result[data-id]")];
   if (!nodes.length) return;
 
@@ -2940,19 +4913,20 @@ async function pumpIconQueue() {
   iconPumpRunning = true;
   try {
     while (iconQueue.length) {
-      const batch = iconQueue.splice(0, 4);
+      const batch = iconQueue.splice(0, 6);
       await Promise.allSettled(batch.map(async ({ item, key, request }) => {
         iconQueued.delete(key);
         if (iconLoading.has(key)) return;
         iconLoading.add(key);
         try {
-          const icon = await GetIconBase64(item.exePath || "", item.lnkPath || "", item.sourceType || "");
+          // 显示名一并传给后端：AppsFolder 里的桌面程序要靠它找回开始菜单快捷方式，才能取到高清图标。
+          const icon = await GetIconBase64(item.exePath || "", item.lnkPath || "", item.sourceType || "", item.name || "");
           state.iconCache[key] = icon || "";
-          if (request === state.shortcutRequest && state.view === "quick") paintIcon(item, icon || "");
+          if (request === state.shortcutRequest && state.view === "quick") paintIconKey(key, icon || "");
         } catch (_) {
           // 失败项也做记录，避免滚动和筛选时重复触发系统图标提取。
           state.iconCache[key] = "";
-          if (request === state.shortcutRequest && state.view === "quick") paintIcon(item, "");
+          if (request === state.shortcutRequest && state.view === "quick") paintIconKey(key, "");
         } finally {
           iconLoading.delete(key);
         }
@@ -2961,6 +4935,14 @@ async function pumpIconQueue() {
   } finally {
     iconPumpRunning = false;
     if (iconQueue.length) pumpIconQueue();
+  }
+}
+
+// paintIconKey 给指向同一个目标的所有条目上图标：一个程序开着几个窗口、两条快捷方式指向同一个文件时，
+// 它们共用一张图，取一次就都该画上（只画排队的那一条的话，其余的会一直是首字母）。
+function paintIconKey(key, icon) {
+  for (const item of state.shortcuts) {
+    if (iconKey(item) === key) paintIcon(item, icon);
   }
 }
 
@@ -2995,6 +4977,8 @@ function applyLauncherSize() {
   const root = document.documentElement;
   root.style.setProperty("--launcher-icon-size", `${state.iconSize}px`);
   root.style.setProperty("--launcher-cell-width", `${Math.max(92, state.iconSize + 38)}px`);
+  // 只显示图标：名称由样式表藏起来，元素本身留着（无障碍标签和搜索高亮还要用）。
+  root.classList.toggle("hide-labels", state.hideLabels);
 }
 
 // 分类条横向滚动：垂直滚轮直接转成横向位移。
@@ -3016,21 +5000,82 @@ function handleWindowResize() {
 // 失焦自动隐藏只在启动页生效：在设置页填表单时被其他窗口打断不该"消失"。
 function handleWindowBlur() {
   closeShortcutMenu();
-  if (state.hideOnBlur && state.view === "quick" && !document.querySelector("#shortcutDialog")?.hidden) {
-    return; // 对话框打开时不隐藏，避免误触。
-  }
-  if (state.hideOnBlur && state.view === "quick") {
-    WindowHide();
-  }
+  if (!state.hideOnBlur || state.view !== "quick" || state.nativeDialogOpen) return;
+  if (!document.querySelector("#shortcutDialog")?.hidden) return; // 对话框打开时不隐藏，避免误触。
+  WindowHide();
+}
+
+// 窗口回到前台（切回来 / 从别的应用Alt+Tab回来）：补上「最近使用」顺序。
+function handleWindowFocus() {
+  // 回到前台算一次新的搜索：接下来打的第一个字母替换旧搜索词，而不是接在后面。
+  state.bufferOwnsQuery = false;
+  if (state.nativeDialogOpen) return;
+  refreshAfterLaunch();
+}
+
+// 热键唤出：收起残留菜单、把键盘焦点交给结果区，并刷新启动记录。
+function handleWindowShown() {
+  closeShortcutMenu();
+  if (state.view !== "quick") return;
+  state.bufferOwnsQuery = false;
+  focusLauncherKeys();
+  refreshAfterLaunch();
 }
 
 function openSearch() {
   if (state.view !== "quick") return;
   // 搜索框常驻，只需聚焦；不重绘，避免打断输入和造成布局跳动。
+  state.bufferOwnsQuery = false;
   const input = document.querySelector("#searchBox");
   if (!input) return;
   input.focus();
   focusSearchEnd();
+}
+
+
+// 首次运行引导：只出现一次，给两条最短路径。
+function maybeShowWelcome() {
+  if (state.settings?.settings?.is_first_run !== "true") return;
+  const dialog = document.querySelector("#shortcutDialog");
+  if (!dialog) return;
+  dialog.innerHTML = `
+    <div class="shortcut-dialog-card" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+      <div class="shortcut-dialog-heading">
+        <span class="shortcut-dialog-icon"><i data-lucide="sparkles"></i></span>
+        <div>
+          <h2 id="welcomeTitle">欢迎使用 GGDesk</h2>
+          <p>两步开始：扫描电脑里的应用 → 加入启动页。之后把 exe / lnk 拖进窗口也能直接添加。</p>
+        </div>
+      </div>
+      <div class="shortcut-dialog-actions">
+        <button type="button" class="ghost" data-dialog-cancel>直接开始</button>
+        <button type="button" class="primary" data-welcome-scan><i data-lucide="scan-search"></i><span>去扫描应用</span></button>
+      </div>
+    </div>
+  `;
+  dialog.hidden = false;
+  drawActionIcons();
+  const finish = () => {
+    dialog.hidden = true;
+    dialog.innerHTML = "";
+    dialog.removeEventListener("click", onClick);
+    document.removeEventListener("keydown", onKeyDown, true);
+    persistSetting("is_first_run", "false").catch(() => {});
+  };
+  const onClick = (event) => {
+    event.stopPropagation();
+    if (event.target.closest("[data-welcome-scan]")) {
+      finish();
+      setView("scan");
+      return;
+    }
+    if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish();
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finish(); }
+  };
+  dialog.addEventListener("click", onClick);
+  document.addEventListener("keydown", onKeyDown, true);
 }
 
 async function toggleTheme() {
@@ -3046,11 +5091,15 @@ async function toggleTheme() {
   }
 }
 
-function highlight(value, query) {
+function highlight(value, query, byWords = false) {
   const text = String(value ?? "");
   const cleanQuery = String(query ?? "").trim();
   if (!cleanQuery) return esc(text);
-  const parts = text.split(new RegExp(`(${escapeRegExp(cleanQuery)})`, "ig"));
+  // 按词高亮（文件、窗口的直达结果）：搜索词有好几个词、又不是连着出现时，哪个词出现就标哪个。
+  const terms = byWords && !text.toLowerCase().includes(cleanQuery.toLowerCase())
+    ? cleanQuery.split(/\s+/).filter(Boolean)
+    : [cleanQuery];
+  const parts = text.split(new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "ig"));
   return parts.map((part, index) => index % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join("");
 }
 
@@ -3074,6 +5123,8 @@ function sourceLabel(value) {
     start_menu: "开始菜单",
     custom: "自定义目录",
     url: "网页",
+    folder: "文件夹",
+    system: "系统命令",
   }[value] || value || "未知来源";
 }
 
@@ -3115,6 +5166,16 @@ function showToast(message, type = "success", action = null) {
   state.toast = message;
   state.toastType = type;
   state.toastAction = action;
+  // 错误提示默认附带"复制详情"，方便贴给开发者或进日志。
+  if (type === "error" && !state.toastAction) {
+    state.toastAction = {
+      label: "复制详情",
+      run: async () => {
+        const copied = await ClipboardSetText(message);
+        showToast(copied ? "错误详情已复制" : "复制失败", copied ? "success" : "error");
+      },
+    };
+  }
   renderToast();
   clearTimeout(showToast.timer);
   // 带动作的提示（如撤销）停留更久，给人反应时间。
@@ -3122,7 +5183,72 @@ function showToast(message, type = "success", action = null) {
     state.toast = "";
     state.toastAction = null;
     renderToast();
-  }, action ? 6000 : 2600);
+  }, state.toastAction ? 6000 : 2600);
+}
+
+// ---------- 玻璃提示层 ----------
+// 系统的 title 提示是一块不透明的系统字体小方块，和玻璃界面不搭。鼠标进入带 title 的元素时把文本挪到
+// data-tip（原生提示就不会再弹），停留片刻后由这块玻璃显示；离开时把 title 还原，无障碍名称不受影响。
+// 元素与状态（glassTip / glassTipTarget / glassTipTimer）声明在 boot() 之前。
+
+function armGlassTip(event) {
+  const element = event.target.closest?.("[title], [data-tip]");
+  if (element === glassTipTarget) return;
+  // 在同一个元素的子元素之间移动不算离开。
+  if (glassTipTarget && element && glassTipTarget.contains(element)) return;
+  releaseGlassTip();
+  hideGlassTip();
+  if (!element) return;
+  if (element.title) {
+    element.dataset.tip = element.title;
+    element.title = "";
+  }
+  const text = element.dataset.tip || "";
+  if (!text.trim()) return;
+  glassTipTarget = element;
+  clearTimeout(glassTipTimer);
+  glassTipTimer = setTimeout(() => {
+    if (glassTipTarget === element) positionGlassTip(element);
+  }, 450);
+}
+
+function positionGlassTip(element) {
+  const box = element.getBoundingClientRect();
+  glassTip.textContent = element.dataset.tip || "";
+  glassTip.style.left = "0px";
+  glassTip.style.top = "0px";
+  const tipBox = glassTip.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(box.left + box.width / 2 - tipBox.width / 2, window.innerWidth - tipBox.width - margin));
+  // 下方放不下就翻到上方；窗口很矮时至少别顶出上沿。
+  let top = box.bottom + margin;
+  if (top + tipBox.height > window.innerHeight - margin) top = box.top - tipBox.height - margin;
+  glassTip.style.left = `${Math.round(left)}px`;
+  glassTip.style.top = `${Math.round(Math.max(margin, top))}px`;
+  glassTip.classList.add("is-visible");
+}
+
+function hideGlassTip() {
+  clearTimeout(glassTipTimer);
+  glassTip.classList.remove("is-visible");
+}
+
+function disarmGlassTip(event) {
+  const element = glassTipTarget;
+  if (!element) return;
+  if (event.relatedTarget && element.contains(event.relatedTarget)) return;
+  releaseGlassTip();
+  hideGlassTip();
+}
+
+function releaseGlassTip() {
+  const element = glassTipTarget;
+  // 悬停期间别处又写了 title（比如分类下拉的数量提示）就以新值为准，不拿旧文本盖回去。
+  if (element?.isConnected && element.dataset.tip !== undefined && !element.title) {
+    element.title = element.dataset.tip;
+  }
+  if (element) delete element.dataset.tip;
+  glassTipTarget = null;
 }
 
 function renderToast() {
@@ -3148,6 +5274,48 @@ function focusSearchEnd() {
   input.focus();
   const end = input.value.length;
   input.setSelectionRange(end, end);
+}
+
+// 输入即搜的缓冲模式：焦点留在不可编辑区域，搜索词由按键直接拼出来，不进输入框。
+// 这样按键不经过输入法——中文模式下输入框里的字母会被输入法吞进候选词，页面连 keydown 都收不到。
+async function typeToSearch(query) {
+  state.query = query;
+  state.activeIndex = 0;
+  try {
+    await loadShortcuts({ preserveLayout: true, quiet: true });
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+  focusLauncherKeys();
+}
+
+// 静默刷新不重绘工具栏，所以搜索框的清除按钮、has-value 和缓冲模式的聚焦样式在这里单独同步。
+function syncSearchChrome() {
+  const shell = document.querySelector(".launcher-search");
+  const input = document.querySelector("#searchBox");
+  if (!shell || !input) return;
+  if (input.value !== state.query) input.value = state.query;
+  shell.classList.toggle("has-value", Boolean(state.query));
+  shell.classList.toggle("keyboard-active", document.activeElement !== input);
+  const clear = shell.querySelector("#clearSearch");
+  if (state.query && !clear) {
+    input.insertAdjacentHTML("afterend", `<button id="clearSearch" class="search-clear" title="清空搜索" aria-label="清空搜索"><i data-lucide="x"></i></button>`);
+    drawActionIcons();
+  } else if (!state.query && clear) {
+    clear.remove();
+  }
+}
+
+// 把键盘焦点放到结果区（不可编辑）：之后的按键不经过输入法，直接进入输入即搜。
+function focusLauncherKeys() {
+  const results = document.querySelector(".launcher-results");
+  if (results) {
+    results.tabIndex = -1;
+    results.focus({ preventScroll: true });
+  } else if (document.activeElement?.id === "searchBox") {
+    document.activeElement.blur();
+  }
+  syncSearchChrome();
 }
 
 function ensureActiveVisible() {

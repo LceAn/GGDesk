@@ -4,14 +4,16 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
+	"encoding/binary"
 	"encoding/xml"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,29 +25,44 @@ import (
 )
 
 var (
-	shell32  = windows.NewLazySystemDLL("shell32.dll")
-	user32   = windows.NewLazySystemDLL("user32.dll")
-	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
+	shell32 = windows.NewLazySystemDLL("shell32.dll")
+	user32  = windows.NewLazySystemDLL("user32.dll")
+	gdi32   = windows.NewLazySystemDLL("gdi32.dll")
+	ole32   = windows.NewLazySystemDLL("ole32.dll")
 
-	procSHGetFileInfo      = shell32.NewProc("SHGetFileInfoW")
-	procSHParseDisplayName = shell32.NewProc("SHParseDisplayName")
-	procSHGetImageList     = shell32.NewProc("SHGetImageList")
-	procDestroyIcon        = user32.NewProc("DestroyIcon")
-	procGetIconInfo        = user32.NewProc("GetIconInfo")
-	procCreateIcon         = user32.NewProc("CreateIcon")
-	procDeleteObject       = gdi32.NewProc("DeleteObject")
-	procGetDIBits          = gdi32.NewProc("GetDIBits")
-	procGetDC              = user32.NewProc("GetDC")
-	procReleaseDC          = user32.NewProc("ReleaseDC")
-	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
-	procDeleteDC           = gdi32.NewProc("DeleteDC")
-	procSelectObject       = gdi32.NewProc("SelectObject")
-	procGetObjectW         = gdi32.NewProc("GetObjectW")
+	procSHGetFileInfo        = shell32.NewProc("SHGetFileInfoW")
+	procSHParseDisplayName   = shell32.NewProc("SHParseDisplayName")
+	procSHDefExtractIconW    = shell32.NewProc("SHDefExtractIconW")
+	procSHGetImageList       = shell32.NewProc("SHGetImageList")
+	procSHGetKnownFolderPath = shell32.NewProc("SHGetKnownFolderPath")
+	procCLSIDFromString      = ole32.NewProc("CLSIDFromString")
+	procDestroyIcon          = user32.NewProc("DestroyIcon")
+	procGetDC                = user32.NewProc("GetDC")
+	procReleaseDC            = user32.NewProc("ReleaseDC")
+	procGetIconInfo          = user32.NewProc("GetIconInfo")
+	procDeleteObject         = gdi32.NewProc("DeleteObject")
+	procGetObjectW           = gdi32.NewProc("GetObjectW")
+	procGetDIBits            = gdi32.NewProc("GetDIBits")
+	procLoadLibraryExW       = kernel32.NewProc("LoadLibraryExW")
+	procFreeLibrary          = kernel32.NewProc("FreeLibrary")
+	procEnumResourceNamesW   = kernel32.NewProc("EnumResourceNamesW")
+	procFindResourceW        = kernel32.NewProc("FindResourceW")
+	procSizeofResource       = kernel32.NewProc("SizeofResource")
+	procLoadResource         = kernel32.NewProc("LoadResource")
+	procRtlMoveMemory        = kernel32.NewProc("RtlMoveMemory")
 )
 
 const (
-	shellGetIcon = 0x000000100 // SHGFI_ICON
-	// SHGFI_LARGEICON = 0（默认大图标，无需额外位）
+	shellGetIcon      = 0x000000100 // SHGFI_ICON
+	shgfiDisplayName  = 0x000000200 // SHGFI_DISPLAYNAME
+	shgfiIconLocation = 0x000001000 // SHGFI_ICONLOCATION：只查图标所在的资源文件与序号
+	shgfiPIDL         = 0x000000008 // SHGFI_PIDL：第一个参数是 PIDL 而不是路径
+)
+
+const (
+	loadLibraryAsDatafile      = 0x00000002 // LOAD_LIBRARY_AS_DATAFILE：只当数据读，不执行任何代码
+	loadLibraryAsImageResource = 0x00000020 // LOAD_LIBRARY_AS_IMAGE_RESOURCE：按镜像映射，资源接口照常可用
+	rtGroupIcon                = 14         // RT_GROUP_ICON：图标组目录
 )
 
 // SHFILEINFOW 结构（仅用到的字段）。
@@ -69,10 +86,11 @@ type iconinfo struct {
 // 进程级图标缓存：key = exePath/lnkPath，value = base64 PNG（或空串表示无图标）。
 var iconCache sync.Map
 
-// invalidateIconCacheEntries 清掉进程内与磁盘缓存里指定目标的图标。
+// invalidateIconCache 清掉进程内与磁盘缓存里指定目标的图标。
 // 修改目标路径后旧图标必须作废，否则会显示上一个程序的图标。
 func (a *App) invalidateIconCache(targets []string) {
 	seen := map[string]bool{}
+	db := a.currentDB()
 	for _, target := range targets {
 		key := strings.TrimSpace(target)
 		if key == "" || seen[key] {
@@ -81,15 +99,26 @@ func (a *App) invalidateIconCache(targets []string) {
 		seen[key] = true
 		iconCache.Delete(iconCacheKey(key))
 		// 当前版本前缀 + 无前缀的历史键，一起清掉。
-		_, _ = a.db.Exec(`DELETE FROM icon_cache WHERE key = ? OR key = ?`, iconCacheKey(key), key)
+		if db != nil {
+			_, _ = db.Exec(`DELETE FROM icon_cache WHERE key = ? OR key = ?`, iconCacheKey(key), key)
+		}
 	}
+}
+
+// clearIconMemoryCache 清空进程内图标缓存（重置或恢复数据库后调用）。
+func clearIconMemoryCache() {
+	iconCache.Range(func(key, _ any) bool {
+		iconCache.Delete(key)
+		return true
+	})
 }
 
 // GetIconBase64 提取一个快捷方式的图标，返回 data:image/png;base64,... 字符串。
 // 前端用 <img src> 直接渲染。命中缓存时 O(1)。
 // 两级缓存：进程内 sync.Map + SQLite icon_cache 表，重启后无需重新提取。
+// name 是条目显示名：AppsFolder 里的桌面程序靠它找回开始菜单快捷方式，以取到高清图标。
 // 对应 Python icon_utils.shortcut_icon 的提取逻辑。
-func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
+func (a *App) GetIconBase64(exePath, lnkPath, sourceType, name string) string {
 	// 选取主目标：优先 exe，其次 lnk。
 	target := exePath
 	if target == "" {
@@ -100,51 +129,132 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType string) string {
 	}
 	// key 带尺寸版本号：提取规格升级后旧缓存自然失效，由 VACUUM 清理孤儿行。
 	cacheKey := iconCacheKey(target)
+	// 系统命令的图标写在命令定义里，不随磁盘上的文件走：只放内存，不落盘。
+	// 落了盘的话，以后换一个图标序号，旧图会一直顶着新定义显示。
+	// 文件搜索结果、切换窗口列表里的程序这类临时条目（见 isAdHocIconSource）：两边都不缓存。
+	adHoc := isAdHocIconSource(sourceType)
+	memoryOnly := sourceType == "system" || adHoc
 	if v, ok := iconCache.Load(cacheKey); ok {
 		s, _ := v.(string)
 		return s
 	}
-	if stored, ok := a.loadIconFromDisk(cacheKey); ok {
-		iconCache.Store(cacheKey, stored)
-		return stored
+	if !memoryOnly {
+		if stored, ok := a.loadIconFromDisk(cacheKey); ok {
+			iconCache.Store(cacheKey, stored)
+			return stored
+		}
 	}
 
-	var dataURL string
-	if sourceType == "uwp" && !looksLikeFilesystemPath(target) {
-		// 真 UWP：通过 IShellItemImageFactory 提取。
-		dataURL = uwpIconToBase64(target)
+	dataURL, upscaled := extractIconDataURL(exePath, lnkPath, sourceType, name, target)
+	// 空结果同样落缓存：目标文件已删除的条目不值得每次启动重试。
+	// 「放大的小图」只留在内存里：下次启动会重试更高清的来源，不让一次不理想的解析被永久固化。
+	if (dataURL == "" || !upscaled) && !memoryOnly {
+		a.storeIconOnDisk(cacheKey, dataURL)
+	}
+	if !adHoc {
+		iconCache.Store(cacheKey, dataURL)
+	}
+	return dataURL
+}
+
+// isAdHocIconSource 判断图标请求是不是来自临时条目：文件搜索结果（file）和切换窗口列表里的程序（window）。
+// 它们不是库里的快捷方式，搜过的文件五花八门，图标既不落盘也不进进程缓存（只会越攒越大）；
+// 界面自己记着这一次会话里取到的图。碰巧和库里某条快捷方式同一个文件时，照样能用到它已缓存的图。
+func isAdHocIconSource(sourceType string) bool {
+	return sourceType == "file" || sourceType == "window"
+}
+
+// extractIconDataURL 是不带缓存的图标提取，按清晰度从高到低依次尝试各条来源。
+// target 是主目标（exe 优先，其次 lnk）。第二个返回值表示这是「放大的小图」。
+func extractIconDataURL(exePath, lnkPath, sourceType, name, target string) (dataURL string, upscaled bool) {
+	// 系统命令的图标写在命令定义里（系统资源、Shell 命名空间项或目标文件），不走文件提取。
+	if sourceType == "system" {
+		cmd, ok := lookupSystemCommand(target)
+		if !ok {
+			return "", false
+		}
+		return systemCommandIconToBase64(cmd), false
+	}
+	// 开始菜单条目的 ID 常以已知文件夹 GUID 开头（"{1AC14E77-…}\cmd.exe"）：展开成真实路径后
+	// 直接走原生图标提取，比 Shell 给命名空间项的 32px 小图清晰得多。
+	if real := expandKnownFolderPrefix(target); real != target {
+		dataURL = fileIconToBase64(real)
+	}
+	if dataURL == "" && sourceType == "uwp" && !looksLikeFilesystemPath(target) {
+		// 真 UWP：先走包清单 / 开始菜单快捷方式。
+		dataURL, upscaled = uwpIconToBase64(target, name)
 		if dataURL == "" {
-			// 部分 AppsFolder 条目是传统桌面程序注册项，无法解析为 PIDL；
-			// 通过 App Paths 注册表项找到真实 exe 后继续使用原生图标提取。
+			// 部分 AppsFolder 条目是传统桌面程序注册项，通过 App Paths 注册表项找到真实 exe 后继续使用原生图标提取。
 			dataURL = registeredAppIconToBase64(target)
 		}
 	}
 	if dataURL == "" {
-		// exe / lnk：通过 SHGetFileInfo 提取。
+		// exe / lnk / 文件夹：直接从图标资源提取。
 		dataURL = fileIconToBase64(target)
 	}
 	if dataURL == "" && lnkPath != "" && lnkPath != target {
 		// 兜底：用 lnk 文件自身的图标。
 		dataURL = fileIconToBase64(lnkPath)
 	}
-	// 空结果同样落缓存：目标文件已删除的条目不值得每次启动重试。
-	a.storeIconOnDisk(cacheKey, dataURL)
-	iconCache.Store(cacheKey, dataURL)
-	return dataURL
+	if dataURL == "" {
+		// 最后按显示名找开始菜单里的同名快捷方式（.lnk / .url）：目标本身提不出图标时
+		// （steam:// / 网页地址、已失效的路径），同名快捷方式往往还留着正确的图标。
+		if img := startMenuShortcutImage(name); img != nil {
+			dataURL, _ = pngDataURL(scaleIconTo(img, launcherIconSize))
+		}
+	}
+	return dataURL, upscaled
 }
 
 // iconCacheKey 图标缓存的键：版本前缀 + 目标路径。
 func iconCacheKey(target string) string {
-	return "48|" + target
+	return iconCacheVersion + "|" + target
+}
+
+// knownFolderGUIDLen 是 "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" 的长度。
+const knownFolderGUIDLen = 38
+
+// expandKnownFolderPrefix 把 "{1AC14E77-…}\cmd.exe" 这种以已知文件夹 GUID 开头的写法展开成真实路径。
+// 开始菜单条目在 AppsFolder 里的 ID 就长这样：ShellExecute 和图标提取都不认，
+// 按 GUID 查到文件夹后把后面的相对路径拼回去即可。不是这种写法或查不到文件夹时原样返回。
+func expandKnownFolderPrefix(target string) string {
+	if len(target) < knownFolderGUIDLen || target[0] != '{' || target[knownFolderGUIDLen-1] != '}' {
+		return target
+	}
+	rest := target[knownFolderGUIDLen:]
+	if rest != "" && rest[0] != '\\' {
+		return target
+	}
+	guidText, err := syscall.UTF16PtrFromString(target[:knownFolderGUIDLen])
+	if err != nil {
+		return target
+	}
+	var folderID windows.GUID
+	ret, _, _ := procCLSIDFromString.Call(uintptr(unsafe.Pointer(guidText)), uintptr(unsafe.Pointer(&folderID)))
+	if ret != 0 {
+		return target
+	}
+	var pathPtr *uint16
+	ret, _, _ = procSHGetKnownFolderPath.Call(uintptr(unsafe.Pointer(&folderID)), 0, 0, uintptr(unsafe.Pointer(&pathPtr)))
+	if ret != 0 || pathPtr == nil {
+		return target
+	}
+	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(pathPtr)))
+	folder := windows.UTF16PtrToString(pathPtr)
+	if folder == "" {
+		return target
+	}
+	return filepath.Join(folder, rest)
 }
 
 // loadIconFromDisk 从 icon_cache 表读缓存；表可能尚不存在，失败按未命中处理。
 func (a *App) loadIconFromDisk(key string) (string, bool) {
-	if a.db == nil {
+	db := a.currentDB()
+	if db == nil {
 		return "", false
 	}
 	var stored string
-	err := a.db.QueryRow(`SELECT data_url FROM icon_cache WHERE key = ?`, key).Scan(&stored)
+	err := db.QueryRow(`SELECT data_url FROM icon_cache WHERE key = ?`, key).Scan(&stored)
 	if err != nil {
 		return "", false
 	}
@@ -153,89 +263,326 @@ func (a *App) loadIconFromDisk(key string) (string, bool) {
 
 // storeIconOnDisk 异步写盘，失败静默：缓存只是加速，不值得打断用户。
 func (a *App) storeIconOnDisk(key, dataURL string) {
-	if a.db == nil || key == "" {
+	db := a.currentDB()
+	if db == nil || key == "" {
 		return
 	}
 	go func() {
-		_, _ = a.db.Exec(`INSERT OR REPLACE INTO icon_cache (key, data_url) VALUES (?, ?)`, key, dataURL)
+		_, _ = db.Exec(`INSERT OR REPLACE INTO icon_cache (key, data_url) VALUES (?, ?)`, key, dataURL)
 	}()
 }
 
-// fileIconToBase64 提取 exe/lnk 图标转 base64 PNG；优先 48px 系统大图，失败退回 32px。
+// launcherIconSize 是图标缓存的输出边长（像素）。
+// 取启动页允许的最大图标尺寸（设置里的滑块上限）：显示尺寸更小时由浏览器等比缩小，
+// 这样 64px 档位不会拿 48px 的图去糊化放大。
+const launcherIconSize = 64
+
+// iconSourceSizes 是读不到图标组目录时（.ico 文件之类）向图标资源要尺寸的顺序。
+// SHDefExtractIconW 在请求的尺寸不存在时不会报错，而是拿别的尺寸缩一张顶上，照样返回 S_OK，
+// 所以这条兜底路径拿到的是不是原图无从判断；能用目录判断的都走 nativeIconSizes。
+var iconSourceSizes = []int{launcherIconSize, 96, 128, 256, 48, 32}
+
+// fileIconToBase64 提取 exe/lnk/文件夹图标并规格化为启动页尺寸的 PNG。
+// 数据源优先用文件自带的图标资源（原生 48px 最贴合显示尺寸），
+// 文件夹等没有图标资源的目标再退回系统为它选定的图标。
 func fileIconToBase64(path string) string {
-	hicon := extractHIconLarge(path)
-	if hicon == 0 {
-		hicon = extractHIcon(path)
-	}
-	if hicon == 0 {
+	img := fileIconImage(path)
+	if img == nil {
 		return ""
 	}
-	defer procDestroyIcon.Call(hicon)
-	pngBytes, err := hiconToPNG(hicon, 48)
+	dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize))
 	if err != nil {
-		lastSHGetFileError = "hiconToPNG: " + err.Error()
+		lastSHGetFileError = "encode: " + err.Error()
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	return dataURL
 }
 
-// SHIL_EXTRALARGE = 2：系统 48px 图标列表。
+// fileIconImage 取文件的图标原图：先用文件自带的图标资源，
+// 没有的话（文件夹、.url 这类由 Shell 分配图标的目标）退回系统图像缓存里的 32px 小图标。
+func fileIconImage(path string) *image.RGBA {
+	if img := bestIconImage(path); img != nil {
+		return img
+	}
+	if hicon := extractHIcon(path); hicon != 0 {
+		img, _ := hiconToRGBA(hicon)
+		procDestroyIcon.Call(hicon)
+		return visibleIcon(img)
+	}
+	return nil
+}
+
+// bestIconImage 取文件的最佳图标原图（不缩放）：文件自己的图标资源，
+// 没有资源可取时（文件夹、.msc 这类由 Shell 分配图标的目标）退回系统为它选定的图标。
+// 按文件直接取到的只有小图时（.html / .url 这类文件类型图标常只给 32px），
+// 也去问一次图标所在的资源文件——那里往往有更大的原图。
+func bestIconImage(path string) *image.RGBA {
+	img := bestIconResource(path, 0)
+	if img == nil {
+		return systemAssignedIcon(path)
+	}
+	if imageEdge(img) < launcherIconSize {
+		if assigned := systemAssignedIcon(path); assigned != nil && imageEdge(assigned) > imageEdge(img) {
+			return assigned
+		}
+	}
+	return img
+}
+
+// imageEdge 返回图像的短边像素数。
+func imageEdge(img *image.RGBA) int {
+	return min(img.Rect.Dx(), img.Rect.Dy())
+}
+
+// bestIconResource 取「资源文件, 序号」的最佳图标原图（不缩放）。
+// 先读图标组目录，从真实存在的尺寸里挑原图；读不到目录时退回逐个尺寸去要，拿到什么算什么。
+// 没有可见内容的图一律当取不到（见 visibleIcon），免得空图占着位置不让调用方走兜底。
+func bestIconResource(location string, index int) *image.RGBA {
+	near, high := iconSourceCandidates(nativeIconSizes(location, index), launcherIconSize)
+	if near != 0 {
+		nearImage := visibleIcon(defExtractImage(location, index, near))
+		highImage := nearImage
+		if high > near {
+			highImage = visibleIcon(defExtractImage(location, index, high))
+		}
+		switch {
+		case nearImage == nil && highImage == nil: // 都要不到，走下面的兜底
+		case highImage == nil, high == near:
+			return nearImage
+		case nearImage == nil:
+			return highImage
+		case preferHighResIcon(nearImage, highImage):
+			return highImage
+		default:
+			return nearImage
+		}
+	}
+	for _, size := range iconSourceSizes {
+		if img := visibleIcon(defExtractImage(location, index, size)); img != nil {
+			return img
+		}
+	}
+	return nil
+}
+
+// visibleIcon 把 nil 和没有可见内容的图统一成 nil，其余原样返回。
+// imageres.dll 里有几组图标只剩一张 16px 的空图（Windows 11 的 #10、#222–#224 等），
+// 照常提取照样「成功」，交出去的是一张全透明的图，启动页上就是一个空格子；
+// 当成取不到，调用方才会去走别的来源。
+func visibleIcon(img *image.RGBA) *image.RGBA {
+	if img == nil || !imageHasInk(img) {
+		return nil
+	}
+	return img
+}
+
+// iconSourceCandidates 从图标组里真实存在的尺寸里挑两张原图（用哪张见 bestIconResource）：
+// near 是不小于目标的最小尺寸（原生 64 直接用，80 / 96 自己缩；全都偏小时取最大的一张放大），
+// high 是不小于目标两倍的最小尺寸（128 / 256 这类高清图，自己缩下去边缘最平滑）。
+// 没有那样的高清图时 high 为 0；没有可用尺寸时两者都是 0；两者可能是同一张。
+func iconSourceCandidates(sizes []int, target int) (near, high int) {
+	if len(sizes) == 0 {
+		return 0, 0
+	}
+	ordered := slices.Clone(sizes)
+	slices.Sort(ordered)
+	near, high = ordered[len(ordered)-1], 0
+	for _, size := range ordered {
+		if size >= target && near > size {
+			near = size
+		}
+		if size >= target*2 && (high == 0 || high > size) {
+			high = size
+		}
+	}
+	return near, high
+}
+
+// preferHighResIcon 决定两张原图里该用高清图还是贴着目标尺寸的那张（都缩到目标尺寸后比）。
+// 差得不多，说明后一张是照着高清图认真做的，直接用它（文本文档的细描边就是按 64px 画的，缩出来的偏粗）；
+// 差了一截，多半是工具粗制的中间尺寸（CLion、雷神加速器的 64px 圆角带锯齿），用高清图自己缩；
+// 差得离谱则是另一套画面（Notepad++ 的 64px 是单独手绘的，比缩 128px 清楚），还是信原生。
+func preferHighResIcon(near, high *image.RGBA) bool {
+	if near == nil || high == nil {
+		return near == nil // 缺了贴着目标尺寸的那张，能用的只剩高清图
+	}
+	difference := iconPixelDiff(scaleIconTo(near, launcherIconSize), scaleIconTo(high, launcherIconSize))
+	return difference > iconSourceTolerance && difference <= iconRedrawLimit
+}
+
 const (
-	shellImageListLarge = 2
-	shgfiSysIconIndex   = 0x000004000
-	ildTransparent      = 0x000000001
+	// 两张原图缩到目标尺寸后的平均像素差（RGBA 各通道绝对差的平均，0~255）的下界与上界。
+	// 在本机 35 个两种尺寸都有的图标上实测：认真做的 ≤ 1.6，粗制的 2.5~4.5，另一套画面的 25。
+	iconSourceTolerance = 2.0
+	iconRedrawLimit     = 12.0
 )
 
-// IID_IImageList: 46eb5926-582e-4017-9fdf-e8998daa267c
-var iidImageList = syscall.GUID{
-	Data1: 0x46eb5926, Data2: 0x582e, Data3: 0x4017,
-	Data4: [8]byte{0x9f, 0xdf, 0xe8, 0x99, 0x8d, 0xaa, 0x26, 0x7c},
+// iconPixelDiff 返回两张同尺寸预乘图像的平均像素差（RGBA 四个通道一起算）。
+func iconPixelDiff(a, b *image.RGBA) float64 {
+	if a == nil || b == nil || a.Rect.Dx() != b.Rect.Dx() || a.Rect.Dy() != b.Rect.Dy() {
+		return 256
+	}
+	total := 0
+	for i := 0; i+3 < len(a.Pix) && i+3 < len(b.Pix); i += 4 {
+		for c := 0; c < 4; c++ {
+			total += absDiff(int(a.Pix[i+c]), int(b.Pix[i+c]))
+		}
+	}
+	return float64(total) / float64(a.Rect.Dx()*a.Rect.Dy()*4)
 }
 
-// extractHIconLarge 通过 SHGetImageList 拿 48px 图标；失败返回 0 由调用方回退。
-func extractHIconLarge(path string) uintptr {
-	// 先取系统图标索引，再从 48px ImageList 里取对应 HICON。
-	pPath, _ := windows.UTF16PtrFromString(path)
+func absDiff(a, b int) int {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// defExtractImage 向图标资源要一张指定尺寸的原图并转成 RGBA。
+// 拿不到、或系统给的尺寸对不上（说明它悄悄换了别的尺寸）时返回 nil。
+func defExtractImage(location string, index, size int) *image.RGBA {
+	hicon := defExtractIcon(location, index, size)
+	if hicon == 0 {
+		return nil
+	}
+	defer procDestroyIcon.Call(hicon)
+	img, err := hiconToRGBA(hicon)
+	if err != nil || img.Rect.Dx() != size || img.Rect.Dy() != size {
+		return nil
+	}
+	return img
+}
+
+// nthResourceName 配合 EnumResourceNamesW：数到第 target 个资源时记下它的名字并停止枚举。
+type nthResourceName struct {
+	target int
+	seen   int
+	found  uintptr
+}
+
+// syscall.NewCallback 的回调总数有上限，只在包初始化时注册一次。
+var nthResourceNameCallback = syscall.NewCallback(func(_, _, name, param uintptr) uintptr {
+	// 参数是 Windows 递过来的uintptr，先经过一层 *unsafe.Pointer 再解引用（vet 认这种写法）。
+	state := (*nthResourceName)(*(*unsafe.Pointer)(unsafe.Pointer(&param)))
+	if state.seen == state.target {
+		state.found = name
+		return 0 // 返回 0 让 EnumResourceNamesW 停止枚举
+	}
+	state.seen++
+	return 1
+})
+
+// nativeIconSizes 读「资源文件」里第 index 组图标的目录（index 为负数时是资源 ID），
+// 返回真实存在的方形尺寸，升序；读不到（不是带图标资源的文件）时返回 nil。
+// 必须问目录：SHDefExtractIconW 在请求的尺寸不存在时会拿别的尺寸缩一张顶上，照样返回 S_OK，
+// 123云盘没有 64px 原图，照它要 64px 拿到的其实是系统从 256px 缩出来的。
+func nativeIconSizes(location string, index int) []int {
+	pLocation, err := windows.UTF16PtrFromString(location)
+	if err != nil {
+		return nil
+	}
+	// 只当数据读：不执行这个文件里的任何代码。
+	module, _, _ := procLoadLibraryExW.Call(
+		uintptr(unsafe.Pointer(pLocation)),
+		0,
+		loadLibraryAsDatafile|loadLibraryAsImageResource,
+	)
+	if module == 0 {
+		return nil
+	}
+	defer procFreeLibrary.Call(module)
+
+	var name uintptr
+	if index < 0 {
+		name = uintptr(-index)
+	} else {
+		state := nthResourceName{target: index}
+		procEnumResourceNamesW.Call(module, rtGroupIcon, nthResourceNameCallback, uintptr(unsafe.Pointer(&state)))
+		runtime.KeepAlive(&state)
+		if state.found == 0 {
+			return nil
+		}
+		name = state.found
+	}
+	info, _, _ := procFindResourceW.Call(module, name, rtGroupIcon)
+	if info == 0 {
+		return nil
+	}
+	size, _, _ := procSizeofResource.Call(module, info)
+	loaded, _, _ := procLoadResource.Call(module, info)
+	// GRPICONDIR 头 6 字节，之后每项 14 字节；一个图标组远用不到 64 KB。
+	if loaded == 0 || size < 6+14 || size > 1<<16 {
+		return nil
+	}
+	// 把资源拷进 Go 的切片再解析：句柄不往 unsafe.Pointer 里转。
+	data := make([]byte, size)
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&data[0])), loaded, size)
+
+	count := int(binary.LittleEndian.Uint16(data[4:6]))
+	sizes := make([]int, 0, count)
+	for i := 0; i < count && 6+(i+1)*14 <= len(data); i++ {
+		entry := data[6+i*14:]
+		width, height := int(entry[0]), int(entry[1]) // 宽高写 0 表示 256
+		if width == 0 {
+			width = 256
+		}
+		if height == 0 {
+			height = 256
+		}
+		// 只收方形；非方形条目极少见，留给兜底逻辑。
+		if width == height {
+			sizes = append(sizes, width)
+		}
+	}
+	slices.Sort(sizes)
+	return sizes
+}
+
+// defExtractIcon 通过 SHDefExtractIconW 从图标资源里取指定尺寸的图标；index 为负数时表示资源 ID。
+// 别拿它判断「是不是原图」：尺寸不存在时它不报错，缩一张顶上照样成功。
+func defExtractIcon(location string, index, size int) uintptr {
+	pLocation, err := windows.UTF16PtrFromString(location)
+	if err != nil {
+		return 0
+	}
+	var hicon uintptr
+	procSHDefExtractIconW.Call(
+		uintptr(unsafe.Pointer(pLocation)),
+		uintptr(int64(int32(index))),
+		0,
+		uintptr(unsafe.Pointer(&hicon)),
+		0,
+		uintptr(uint32(size)),
+	)
+	return hicon
+}
+
+// systemAssignedIcon 处理「文件自己没有图标资源」的目标（文件夹、部分系统组件）：
+// 先问系统这个目标该用哪个图标文件的第几号图标，再去那个资源文件里取原生大图。
+func systemAssignedIcon(path string) *image.RGBA {
+	pPath, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil
+	}
 	var fi shfileinfo
 	ret, _, _ := procSHGetFileInfo.Call(
 		uintptr(unsafe.Pointer(pPath)),
 		0,
 		uintptr(unsafe.Pointer(&fi)),
 		unsafe.Sizeof(fi),
-		uintptr(shgfiSysIconIndex),
+		shgfiIconLocation,
 	)
 	if ret == 0 {
-		return 0
+		return nil
 	}
-
-	var imageList unsafe.Pointer
-	hr, _, _ := procSHGetImageList.Call(
-		uintptr(shellImageListLarge),
-		uintptr(unsafe.Pointer(&iidImageList)),
-		uintptr(unsafe.Pointer(&imageList)),
-	)
-	if hr != 0 || imageList == nil {
-		return 0
+	location := strings.Trim(windows.UTF16ToString(fi.szDispName[:]), `"`)
+	if location == "" {
+		return nil
 	}
-	defer iunknownRelease(imageList)
-
-	// GetIcon(i, flags, *hicon) —— IImageList vtable 索引 8。
-	var hicon uintptr
-	getIconAddr := iunknownVtable(imageList, 8)
-	hr, _, _ = syscall.Syscall6(getIconAddr, 4,
-		uintptr(imageList),
-		uintptr(fi.iIcon),
-		uintptr(ildTransparent),
-		uintptr(unsafe.Pointer(&hicon)),
-		0, 0,
-	)
-	if hr != 0 {
-		return 0
-	}
-	return hicon
+	return bestIconResource(location, int(fi.iIcon))
 }
 
-// extractHIcon 调 SHGetFileInfoW 获取大图标 HICON。
+// extractHIcon 调 SHGetFileInfoW 获取大图标 HICON（系统图标缓存里的 32px 版本）。
 func extractHIcon(path string) uintptr {
 	pPath, _ := windows.UTF16PtrFromString(path)
 	var fi shfileinfo
@@ -263,227 +610,321 @@ func extractHIcon(path string) uintptr {
 // 保存最近一次 SHGetFileInfo 失败信息，供测试/调试。
 var lastSHGetFileError string
 
-// hiconToPNG 将 HICON 转换为 PNG 字节（指定目标尺寸）。
-// 链路：GetIconInfo → 取色位图 → GetDIBits 读像素 → image.RGBA → png.Encode。
-func hiconToPNG(hicon uintptr, size int) ([]byte, error) {
-	var ii iconinfo
-	ret, _, _ := procGetIconInfo.Call(hicon, uintptr(unsafe.Pointer(&ii)))
-	if ret == 0 {
-		return nil, fmt.Errorf("GetIconInfo 失败")
+// withComShell 把 fn 放在「锁定 OS 线程 + 已初始化 STA COM」的环境里执行。
+// Shell 的 COM 接口按线程区分初始化状态，而 goroutine 随时可能被调度到别的线程，
+// 不锁线程会出现「同一段代码时灵时不灵」的 CO_E_NOTINITIALIZED。
+// COM 已被别的代码以其他模型初始化时不再重复初始化，也不做多余的配平释放。
+func withComShell(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err == nil {
+		defer ole.CoUninitialize()
 	}
-	// 释放 mask 位图，color 位图交给 GetDIBits 用完再删。
-	if ii.hbmMask != 0 {
-		procDeleteObject.Call(ii.hbmMask)
-	}
-	hbmColor := ii.hbmColor
-	if hbmColor == 0 {
-		return nil, fmt.Errorf("无色位图")
-	}
-	defer procDeleteObject.Call(hbmColor)
-
-	// 读取位图尺寸。Win32 BITMAP 结构：bmType/bmWidth/bmHeight/bmWidthBytes(LONG×4)
-	// + bmPlanes/bmBitsPixel(WORD×2) + bmBits(LPVOID) = 28 字节（64位）。
-	var bmp struct {
-		bmType       int32
-		bmWidth      int32
-		bmHeight     int32
-		bmWidthBytes int32
-		bmPlanes     uint16
-		bmBitsPixel  uint16
-		bmBits       uintptr
-	}
-	procGetObjectW.Call(hbmColor, unsafe.Sizeof(bmp), uintptr(unsafe.Pointer(&bmp)))
-
-	srcW := int(bmp.bmWidth)
-	srcH := int(bmp.bmHeight)
-	// icon 位图高度是宽度的 2 倍（含 mask），色位图高度正常。
-	iconH := srcH
-	if iconH > srcW*2 {
-		iconH = srcH / 2
-	}
-	// 尺寸为零保护：GetObjectW 失败或异常位图时直接放弃。
-	if srcW <= 0 || iconH <= 0 {
-		return nil, fmt.Errorf("位图尺寸异常 %dx%d", srcW, iconH)
-	}
-
-	// 准备 BITMAPINFO 请求 32 位 BGRA 像素。
-	var bi struct {
-		biSize          uint32
-		biWidth         int32
-		biHeight        int32
-		biPlanes        uint16
-		biBitCount      uint16
-		biCompression   uint32
-		biSizeImage     uint32
-		biXPelsPerMeter int32
-		biYPelsPerMeter int32
-		biClrUsed       uint32
-		biClrImportant  uint32
-	}
-	bi.biSize = uint32(unsafe.Sizeof(bi))
-	bi.biWidth = int32(srcW)
-	bi.biHeight = int32(iconH) // 正数 = 自下而上
-	bi.biPlanes = 1
-	bi.biBitCount = 32
-	bi.biCompression = 0 // BI_RGB
-
-	pixelLen := srcW * iconH * 4
-	pixels := make([]byte, pixelLen)
-
-	hdc, _, _ := procGetDC.Call(0)
-	defer procReleaseDC.Call(0, hdc)
-	hdcMem, _, _ := procCreateCompatibleDC.Call(hdc)
-	defer procDeleteDC.Call(hdcMem)
-	procSelectObject.Call(hdcMem, hbmColor)
-
-	ok, _, _ := procGetDIBits.Call(
-		hdcMem,
-		hbmColor,
-		0,
-		uintptr(iconH),
-		uintptr(unsafe.Pointer(&pixels[0])),
-		uintptr(unsafe.Pointer(&bi)),
-		0, // DIB_RGB_COLORS
-	)
-	if ok == 0 {
-		return nil, fmt.Errorf("GetDIBits 失败")
-	}
-
-	// BGRA → RGBA，构建 image.RGBA。
-	img := image.NewRGBA(image.Rect(0, 0, srcW, iconH))
-	for y := 0; y < iconH; y++ {
-		for x := 0; x < srcW; x++ {
-			off := (y*srcW + x) * 4
-			b := pixels[off]
-			g := pixels[off+1]
-			r := pixels[off+2]
-			a := pixels[off+3]
-			// 自下而上 → 翻转 y。
-			dstY := iconH - 1 - y
-			di := (dstY*srcW + x) * 4
-			// 若 alpha 为 0，背景透明即可；否则预乘处理由 PNG 自带 alpha 表达。
-			img.Pix[di] = r
-			img.Pix[di+1] = g
-			img.Pix[di+2] = b
-			img.Pix[di+3] = a
-		}
-	}
-
-	// 缩放到目标尺寸（若不同）。
-	final := image.Image(img)
-	if srcW != size || iconH != size {
-		final = resizeNearest(img, srcW, iconH, size, size)
-	}
-
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, final); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	fn()
 }
 
-// resizeNearest 最近邻缩放（图标小，质量足够且快速）。
-func resizeNearest(src *image.RGBA, sw, sh, dw, dh int) *image.RGBA {
-	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	sx := float64(sw) / float64(dw)
-	sy := float64(sh) / float64(dh)
-	for y := 0; y < dh; y++ {
-		for x := 0; x < dw; x++ {
-			si := (int(float64(y)*sy)*sw + int(float64(x)*sx)) * 4
-			di := (y*dw + x) * 4
-			if si+3 < len(src.Pix) {
-				dst.Pix[di] = src.Pix[si]
-				dst.Pix[di+1] = src.Pix[si+1]
-				dst.Pix[di+2] = src.Pix[si+2]
-				dst.Pix[di+3] = src.Pix[si+3]
-			}
-		}
-	}
-	return dst
-}
-
-// uwpIconToBase64 通过 IShellItemImageFactory 提取 UWP 应用图标。
+// uwpIconToBase64 提取 AppsFolder 条目的图标。条目分两类：真正的应用包
+// （图标在包清单的 Logo 里）和注册到 AppsFolder 的桌面程序（图标来自它自己的 exe），
+// 所以顺序是：包清单 Logo → 开始菜单同名快捷方式的目标原图 → Shell 小图标 → ImageFactory。
+// 第二个返回值表示这是「放大的小图」：调用方不该把这种结果永久缓存。
 // 对应 Python _icon_from_shell_app_id。
-func uwpIconToBase64(appID string) string {
-	parseName := "shell:AppsFolder\\" + appID
+func uwpIconToBase64(appID, name string) (string, bool) {
 	if dataURL := packageIconToBase64(appID); dataURL != "" {
-		return dataURL
+		return dataURL, false
 	}
-	if dataURL := shellNamespaceIconToBase64(parseName); dataURL != "" {
-		return dataURL
+	// 桌面程序在 AppsFolder 里的条目本就来自开始菜单快捷方式、显示名相同；
+	// 顺着这条线能直接拿到目标程序的原生大图，而不只是 Shell 给的 32px 小图。
+	if img := startMenuShortcutImage(name); img != nil {
+		if dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize)); err == nil {
+			return dataURL, false
+		}
 	}
-
-	ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
-	defer ole.CoUninitialize()
-
-	// SHCreateItemFromParsingName 需要 shell32，但 go-ole 不直接暴露。
-	// 用 Shell.Application 的 Namespace + Items 难拿位图。
-	// 改用 IShellItemImageFactory：通过 CoCreateInstance 创建，或用 SHCreateItemFromParsingName。
-	// 这里用 syscall 直接调 SHCreateItemFromParsingName。
-	pName, _ := windows.UTF16PtrFromString(parseName)
-
-	// IID_IShellItem: 43826d1e-e718-42ee-bc55-a1e268c37e95
-	shellItemIID := syscall.GUID{Data1: 0x43826d1e, Data2: 0xe718, Data3: 0x42ee, Data4: [8]byte{0xbc, 0x55, 0xa1, 0xe2, 0x68, 0xc3, 0x7e, 0x95}}
-	// IID_IShellItemImageFactory: bcc18b79-ba16-442f-80c4-8a59c30c463b
-	factoryIID := syscall.GUID{Data1: 0xbcc18b79, Data2: 0xba16, Data3: 0x442f, Data4: [8]byte{0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x04, 0x63, 0x3b}}
-
-	procSHCreateItemFromParsingName := shell32.NewProc("SHCreateItemFromParsingName")
-	var shellItem unsafe.Pointer
-	hr, _, _ := procSHCreateItemFromParsingName.Call(
-		uintptr(unsafe.Pointer(pName)),
-		0,
-		uintptr(unsafe.Pointer(&shellItemIID)),
-		uintptr(unsafe.Pointer(&shellItem)),
-	)
-	if hr != 0 || shellItem == nil {
-		return ""
+	var result string
+	withComShell(func() {
+		parseName := "shell:AppsFolder\\" + appID
+		if result = shellNamespaceIconToBase64(parseName); result != "" {
+			return
+		}
+		if result = shellFactoryIconToBase64(parseName); result != "" {
+			return
+		}
+	})
+	if result != "" {
+		return result, true
 	}
-	defer iunknownRelease(shellItem)
+	return "", false
+}
 
-	// QueryInterface 拿 IShellItemImageFactory —— 直接通过 IUnknown vtable[0] 调用，
-	// 因为 go-ole 的 QueryInterface 强制返回 *IDispatch，不适合非自动化接口。
-	var factory unsafe.Pointer
-	qiAddr := iunknownVtable(shellItem, 0) // QueryInterface = vtable[0]
-	hr, _, _ = syscall.Syscall6(qiAddr, 4,
-		uintptr(shellItem),
-		uintptr(unsafe.Pointer(&factoryIID)),
-		uintptr(unsafe.Pointer(&factory)),
-		0, 0, 0,
-	)
-	if hr != 0 || factory == nil {
-		return ""
+// startMenuShortcutIndex 返回「小写快捷方式名 → 快捷方式路径」的只读索引，进程内只构建一次。
+// 同时收录 .lnk 与 .url（Steam 游戏、网页快捷方式都是 .url），同名时 .lnk 优先。
+func startMenuShortcutIndex() map[string]string {
+	startMenuIndexOnce.Do(func() {
+		startMenuIndexValue = buildStartMenuIndex(expandStartMenuRoots())
+	})
+	return startMenuIndexValue
+}
+
+// buildStartMenuIndex 遍历开始菜单目录建立索引。先收 .lnk 再补 .url，
+// 两轮扫描保证同名时 .lnk 一定胜出，不依赖目录的遍历顺序。
+// 键是文件名，外加 Shell 给的显示名：系统自带的快捷方式文件名多是英文
+// （Event Viewer.lnk），开始菜单里显示的却是本地化名称（事件查看器），
+// 两个名字都收，才能按条目显示名找回它们。
+func buildStartMenuIndex(roots []string) map[string]string {
+	index := map[string]string{}
+	add := func(key, path string) {
+		if key == "" {
+			return
+		}
+		if _, exists := index[key]; !exists {
+			index[key] = path
+		}
 	}
-	defer iunknownRelease(factory)
-
-	// GetImage(size, flags, *hbitmap) —— vtable 第 4 个方法（索引 3）。
-	// flags = SIIGBF_ICONONLY(0x1) | SIIGBF_BIGGERSIZEOK(0x4) = 0x5
-	const siigbf = 0x5
-	var hbitmap uintptr
-	getImageAddr := iunknownVtable(factory, 3)
-	type sizeT struct{ CX, CY int32 }
-	sz := sizeT{CX: 48, CY: 48}
-	hr, _, _ = syscall.Syscall6(getImageAddr, 4,
-		uintptr(factory),
-		uintptr(unsafe.Pointer(&sz)),
-		uintptr(siigbf),
-		uintptr(unsafe.Pointer(&hbitmap)),
-		0, 0,
-	)
-	if hr != 0 || hbitmap == 0 {
-		return ""
+	// 只有带 desktop.ini 的目录才可能给文件起了本地化名字；其余目录的显示名就是文件名，
+	// 不必逐个去问 Shell（一次几毫秒，几百个快捷方式就要一秒）。
+	localizedDirs := map[string]bool{}
+	for _, ext := range []string{".lnk", ".url"} {
+		for _, root := range roots {
+			_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if _, iniErr := os.Stat(filepath.Join(path, "desktop.ini")); iniErr == nil {
+						localizedDirs[path] = true
+					}
+					return nil
+				}
+				if strings.EqualFold(filepath.Ext(path), ext) {
+					add(strings.ToLower(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name()))), path)
+					if localizedDirs[filepath.Dir(path)] {
+						add(strings.ToLower(strings.TrimSpace(shellDisplayName(path))), path)
+					}
+				}
+				return nil
+			})
+		}
 	}
-	defer procDeleteObject.Call(hbitmap)
+	return index
+}
 
-	pngBytes, err := hbitmapToPNG(hbitmap)
+// shellDisplayName 问 Shell 一个文件的显示名（含快捷方式的本地化名称）；拿不到时返回空。
+func shellDisplayName(path string) string {
+	pPath, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	var fi shfileinfo
+	ret, _, _ := procSHGetFileInfo.Call(
+		uintptr(unsafe.Pointer(pPath)),
+		0,
+		uintptr(unsafe.Pointer(&fi)),
+		unsafe.Sizeof(fi),
+		shgfiDisplayName,
+	)
+	if ret == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(fi.szDispName[:])
 }
+
+var (
+	startMenuIndexOnce  sync.Once
+	startMenuIndexValue = map[string]string{}
+)
+
+// warmIconSources 在后台预热开始菜单索引：几百个快捷方式要几百毫秒，
+// 启动时就建好，首个图标请求不必等它。
+func warmIconSources() {
+	go startMenuShortcutIndex()
+}
+
+// startMenuShortcutImage 按显示名找开始菜单里的同名快捷方式，取它的图标原图。
+// .lnk 走快捷方式的图标位置 / 目标程序；.url 读 [InternetShortcut] 的 IconFile。
+func startMenuShortcutImage(name string) *image.RGBA {
+	shortcut, ok := startMenuShortcutIndex()[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return nil
+	}
+	if strings.EqualFold(filepath.Ext(shortcut), ".url") {
+		return internetShortcutImage(shortcut)
+	}
+	location, index := shortcutIconSource(shortcut)
+	if img := iconResourceImage(location, index); img != nil {
+		return img
+	}
+	// Windows Installer 的"通告快捷方式"没有普通的目标路径，让 Shell 直接报出它的图标位置。
+	return systemAssignedIcon(shortcut)
+}
+
+// shortcutTargetIcon 取 .lnk 指向程序的图标原图：优先用快捷方式自带的图标位置，
+// 没有单独设置时用它的目标文件。
+func shortcutTargetIcon(lnk string) *image.RGBA {
+	location, index := shortcutIconSource(lnk)
+	return iconResourceImage(location, index)
+}
+
+// internetShortcutImage 取 .url 快捷方式的图标原图：
+// 没写图标文件、或图标文件已丢失时，退回 .url 文件自身的图标（浏览器 / 网页图标）。
+func internetShortcutImage(urlFile string) *image.RGBA {
+	if location, index := internetShortcutIconSource(urlFile); location != "" {
+		if img := iconResourceImage(location, index); img != nil {
+			return img
+		}
+	}
+	return fileIconImage(urlFile)
+}
+
+// iconResourceImage 从「资源文件, 序号」取图标原图；资源文件不存在时返回 nil。
+func iconResourceImage(location string, index int) *image.RGBA {
+	if location == "" {
+		return nil
+	}
+	if expanded, err := expandEnvStrings(location); err == nil && expanded != "" {
+		location = expanded
+	}
+	if _, err := os.Stat(location); err != nil {
+		return nil
+	}
+	return bestIconResource(location, index)
+}
+
+// shellFactoryIconToBase64 通过 IShellItemImageFactory::GetImage 取命名空间项的图标。
+// 先要 256 原图再缩到启动页尺寸；没有大图时退回 48。
+func shellFactoryIconToBase64(parseName string) string {
+	pName, err := windows.UTF16PtrFromString(parseName)
+	if err != nil {
+		return ""
+	}
+	var hbm uintptr
+	withComShell(func() {
+		// IID_IShellItem: 43826d1e-e718-42ee-bc55-a1e268c37e95
+		shellItemIID := syscall.GUID{Data1: 0x43826d1e, Data2: 0xe718, Data3: 0x42ee, Data4: [8]byte{0xbc, 0x55, 0xa1, 0xe2, 0x68, 0xc3, 0x7e, 0x95}}
+		// IID_IShellItemImageFactory: bcc18b79-ba16-442f-80c4-8a59c30c463b
+		factoryIID := syscall.GUID{Data1: 0xbcc18b79, Data2: 0xba16, Data3: 0x442f, Data4: [8]byte{0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x04, 0x63, 0x3b}}
+
+		procSHCreateItemFromParsingName := shell32.NewProc("SHCreateItemFromParsingName")
+		var shellItem unsafe.Pointer
+		hr, _, _ := procSHCreateItemFromParsingName.Call(
+			uintptr(unsafe.Pointer(pName)),
+			0,
+			uintptr(unsafe.Pointer(&shellItemIID)),
+			uintptr(unsafe.Pointer(&shellItem)),
+		)
+		if hr != 0 || shellItem == nil {
+			return
+		}
+		defer iunknownRelease(shellItem)
+
+		// go-ole 的 QueryInterface 只返回 IDispatch，非自动化接口要走 IUnknown vtable[0]。
+		var factory unsafe.Pointer
+		hr, _, _ = syscall.Syscall6(iunknownVtable(shellItem, 0), 4,
+			uintptr(shellItem),
+			uintptr(unsafe.Pointer(&factoryIID)),
+			uintptr(unsafe.Pointer(&factory)),
+			0, 0, 0,
+		)
+		if hr != 0 || factory == nil {
+			return
+		}
+		defer iunknownRelease(factory)
+
+		type sizeT struct{ CX, CY int32 }
+		// GetImage(size, flags, *hbitmap) —— vtable 索引 3。
+		// 先按「只要图标、允许更大」要 256；拿不到再按 48 要（默认等比缩放到请求尺寸）。
+		for _, request := range []struct {
+			size  int32
+			flags uintptr
+		}{{256, siigbfIconOnly | siigbfBiggerSizeOK}, {48, siigbfIconOnly}} {
+			sz := sizeT{CX: request.size, CY: request.size}
+			hr, _, _ = syscall.Syscall6(iunknownVtable(factory, 3), 4,
+				uintptr(factory),
+				uintptr(unsafe.Pointer(&sz)),
+				request.flags,
+				uintptr(unsafe.Pointer(&hbm)),
+				0, 0,
+			)
+			if hr == 0 && hbm != 0 {
+				return
+			}
+			hbm = 0
+		}
+	})
+	if hbm == 0 {
+		return ""
+	}
+	defer procDeleteObject.Call(hbm)
+	img, err := hbitmapToRGBA(hbm)
+	if err != nil {
+		return ""
+	}
+	dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize))
+	if err != nil {
+		return ""
+	}
+	return dataURL
+}
+
+// imageListIcon 从 Shell 的系统图像列表里取出第 index 号图标；列表拿不到或那一格是空白时返回 nil。
+// SHIL_JUMBO 是 256px 的列表，图标资源里有 256 原图的条目在这里才有大图。
+func imageListIcon(listID, index int) *image.RGBA {
+	// IID_IImageList: 46EB5926-582E-4017-9FDF-E8998DAA0950
+	imageListIID := syscall.GUID{Data1: 0x46eb5926, Data2: 0x582e, Data3: 0x4017, Data4: [8]byte{0x9f, 0xdf, 0xe8, 0x99, 0x8d, 0xaa, 0x09, 0x50}}
+	var list unsafe.Pointer
+	hr, _, _ := procSHGetImageList.Call(uintptr(listID), uintptr(unsafe.Pointer(&imageListIID)), uintptr(unsafe.Pointer(&list)))
+	if hr != 0 || list == nil {
+		return nil
+	}
+	defer iunknownRelease(list)
+	var hicon uintptr
+	// IImageList::GetIcon(i, flags, *hicon) —— vtable 索引 10。
+	hr, _, _ = syscall.Syscall6(iunknownVtable(list, 10), 4,
+		uintptr(list),
+		uintptr(index),
+		ildTransparent,
+		uintptr(unsafe.Pointer(&hicon)),
+		0, 0,
+	)
+	if hr != 0 || hicon == 0 {
+		return nil
+	}
+	defer procDestroyIcon.Call(hicon)
+	img, err := hiconToRGBA(hicon)
+	if err != nil || img == nil || !imageHasInk(img) {
+		return nil
+	}
+	return img
+}
+
+// imageHasInk 判断图标里是否有可见内容（不透明像素超过 1%）。
+func imageHasInk(img *image.RGBA) bool {
+	visible := 0
+	for i := 3; i < len(img.Pix); i += 4 {
+		if img.Pix[i] >= 32 {
+			visible++
+		}
+	}
+	return visible > len(img.Pix)/4/100
+}
+
+const (
+	shgfiSysIconIndex = 0x000004000 // SHGFI_SYSICONINDEX：只要系统图像列表里的序号
+	shilLarge         = 1           // 32px
+	shilExtraLarge    = 2           // 48px
+	shilJumbo         = 4           // 256px
+	ildTransparent    = 0x1         // ILD_TRANSPARENT：按掩码 / alpha 保持透明
+)
+
+const (
+	siigbfBiggerSizeOK = 0x1 // SIIGBF_BIGGERSIZEOK：有更大的原图就返回原图
+	siigbfIconOnly     = 0x4 // SIIGBF_ICONONLY：只要图标，不要缩略图
+)
 
 // shellNamespaceIconToBase64 用 Shell PIDL 提取 AppsFolder 项的图标。
 // UWP/AUMID 项通常不支持直接通过 SHCreateItemFromParsingName 请求
 // IShellItem，因此先解析为 PIDL，再交给 SHGetFileInfoW。
+// 取图分三步，越靠前越清晰：图标所在的资源文件 + 原生尺寸（系统组件都在 imageres / shell32 里，
+// 自带 256px 原图）→ 系统图像列表的 256px 档 → SHGFI_ICON 直接给的 32px 小图。
+// 调用方必须已完成 COM 初始化（见 withComShell）。
 func shellNamespaceIconToBase64(parseName string) string {
 	pName, err := windows.UTF16PtrFromString(parseName)
 	if err != nil {
@@ -503,24 +944,64 @@ func shellNamespaceIconToBase64(parseName string) string {
 	}
 	defer ole.CoTaskMemFree(pidl)
 
+	var img *image.RGBA
 	var fi shfileinfo
-	const shgfiPIDL = 0x000000008
-	ret, _, _ := procSHGetFileInfo.Call(
+	if ret, _, _ := procSHGetFileInfo.Call(
 		pidl,
 		0,
 		uintptr(unsafe.Pointer(&fi)),
 		unsafe.Sizeof(fi),
-		shellGetIcon|shgfiPIDL,
-	)
-	if ret == 0 || fi.hIcon == 0 {
+		shgfiIconLocation|shgfiPIDL,
+	); ret != 0 {
+		if location := strings.Trim(windows.UTF16ToString(fi.szDispName[:]), `"`); location != "" {
+			if expanded, err := expandEnvStrings(location); err == nil && expanded != "" {
+				location = expanded
+			}
+			img = iconResourceImage(location, int(fi.iIcon))
+		}
+	}
+	if img == nil {
+		if ret, _, _ := procSHGetFileInfo.Call(
+			pidl,
+			0,
+			uintptr(unsafe.Pointer(&fi)),
+			unsafe.Sizeof(fi),
+			shgfiSysIconIndex|shgfiPIDL,
+		); ret != 0 {
+			for _, list := range []int{shilJumbo, shilExtraLarge, shilLarge} {
+				if img = imageListIcon(list, int(fi.iIcon)); img != nil {
+					break
+				}
+			}
+		}
+	}
+	if img == nil {
+		var err error
+		ret, _, _ := procSHGetFileInfo.Call(
+			pidl,
+			0,
+			uintptr(unsafe.Pointer(&fi)),
+			unsafe.Sizeof(fi),
+			shellGetIcon|shgfiPIDL,
+		)
+		if ret == 0 || fi.hIcon == 0 {
+			return ""
+		}
+		img, err = hiconToRGBA(fi.hIcon)
+		procDestroyIcon.Call(fi.hIcon)
+		if err != nil {
+			return ""
+		}
+		img = visibleIcon(img)
+	}
+	if img == nil {
 		return ""
 	}
-	defer procDestroyIcon.Call(fi.hIcon)
-	pngBytes, err := hiconToPNG(fi.hIcon, 48)
+	dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize))
 	if err != nil {
 		return ""
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	return dataURL
 }
 
 // packageIconToBase64 从当前用户的 AppModel 包注册信息和 AppxManifest
@@ -544,13 +1025,15 @@ func packageIconToBase64(appID string) string {
 	if marker := strings.IndexByte(appID, '!'); marker >= 0 {
 		wantedApp = appID[marker+1:]
 	}
-	logos := manifestLogos(manifest, wantedApp)
-	for _, logo := range logos {
-		if dataURL := readPackageLogo(root, logo); dataURL != "" {
-			return dataURL
-		}
+	img := bestPackageLogo(root, manifestLogos(manifest, wantedApp))
+	if img == nil {
+		return ""
 	}
-	return ""
+	dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize))
+	if err != nil {
+		return ""
+	}
+	return dataURL
 }
 
 func findPackageRoot(appID string) (registry.Key, string, string) {
@@ -618,8 +1101,8 @@ type manifestLogo struct {
 
 // manifestLogos keeps XML parsing namespace-agnostic because Appx manifests
 // mix default, uap and desktop namespaces across package versions.
-func manifestLogos(file *os.File, wantedApp string) []string {
-	decoder := xml.NewDecoder(file)
+func manifestLogos(manifest io.Reader, wantedApp string) []string {
+	decoder := xml.NewDecoder(manifest)
 	currentApp := ""
 	logos := []string{}
 	for {
@@ -632,18 +1115,14 @@ func manifestLogos(file *os.File, wantedApp string) []string {
 			if element.Name.Local == "Application" {
 				currentApp = xmlAttribute(element.Attr, "Id")
 			}
-			if element.Name.Local != "VisualElements" {
+			if element.Name.Local != "VisualElements" || (wantedApp != "" && !strings.EqualFold(currentApp, wantedApp)) {
 				continue
 			}
-			path := xmlAttribute(element.Attr, "Square44x44Logo")
-			if path == "" {
-				path = xmlAttribute(element.Attr, "Square150x150Logo")
-			}
-			if path == "" {
-				path = xmlAttribute(element.Attr, "Logo")
-			}
-			if path != "" && (wantedApp == "" || strings.EqualFold(currentApp, wantedApp)) {
-				logos = append(logos, path)
+			// 应用列表图标排最前；它只有小图时（44px 的单档资源）还可以退到磁贴用的那张。
+			for _, attribute := range []string{"Square44x44Logo", "Square150x150Logo", "Logo"} {
+				if path := xmlAttribute(element.Attr, attribute); path != "" {
+					logos = append(logos, path)
+				}
 			}
 		}
 	}
@@ -659,40 +1138,184 @@ func xmlAttribute(attributes []xml.Attr, name string) string {
 	return ""
 }
 
-func readPackageLogo(root, logo string) string {
+// logoVariant 是清单里某个 Logo 在磁盘上的一个具体文件。
+// 同一个 Logo 名在包里是一串带限定词的文件（Square44x44Logo.scale-200.png、
+// ….targetsize-48_altform-unplated.png …），像素边长以 PNG 文件头为准。
+type logoVariant struct {
+	path string
+	size int
+	kind int
+}
+
+const (
+	logoKindScale     = 0 // scale-N 或不带限定词：应用列表 / 磁贴用的原图
+	logoKindTarget    = 1 // targetsize-N：按目标像素逐张绘制的版本
+	logoKindUnplated  = 2 // 去掉底板的版本（altform-unplated / lightunplated）
+	logoKindAlternate = 3 // 高对比度 / 主题变体：只在特定系统外观下才该出现
+)
+
+// logoVariantKind 按文件名里的限定词给变体归类。
+func logoVariantKind(name, base string) int {
+	lower := strings.ToLower(name)
+	if !strings.HasPrefix(lower, strings.ToLower(base)) {
+		return logoKindAlternate
+	}
+	qualifier := strings.TrimSuffix(lower[len(base):], strings.ToLower(filepath.Ext(name)))
+	if strings.Contains(qualifier, "contrast") || strings.Contains(qualifier, "theme-") || strings.Contains(qualifier, "theme_") || strings.Contains(qualifier, "colorful") {
+		return logoKindAlternate
+	}
+	if strings.Contains(qualifier, "targetsize") {
+		if strings.Contains(qualifier, "unplated") {
+			return logoKindUnplated
+		}
+		return logoKindTarget
+	}
+	return logoKindScale
+}
+
+// pngSize 从 PNG 文件头读出像素边长；不是 PNG 或头不完整时返回 0。
+func pngSize(header []byte) int {
+	if len(header) < 24 || !bytes.HasPrefix(header, []byte("\x89PNG\r\n\x1a\n")) || string(header[12:16]) != "IHDR" {
+		return 0
+	}
+	width, height := int(binary.BigEndian.Uint32(header[16:20])), int(binary.BigEndian.Uint32(header[20:24]))
+	if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+		return 0
+	}
+	return min(width, height)
+}
+
+// logoVariants 列出一个 Logo 在包里的全部 PNG 变体。
+// 清单写的路径（Assets\\Foo.png）通常不带限定词，实际文件是同目录下的 Foo.*.png；
+// 该目录不存在时，再按文件名到包里常见的 images / Assets 目录和包根补找一遍。
+func logoVariants(root, logo string) []logoVariant {
 	logo = filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(logo), `\`, "/"))
+	if logo == "" {
+		return nil
+	}
 	logo = filepath.Clean(logo)
-	if logo == "." || filepath.IsAbs(logo) || strings.HasPrefix(logo, ".."+string(filepath.Separator)) {
-		return ""
+	if filepath.IsAbs(logo) || logo == ".." || strings.HasPrefix(logo, ".."+string(filepath.Separator)) {
+		return nil
 	}
-	path := filepath.Join(root, logo)
-	candidates := []string{path, filepath.Join(root, "images", logo), filepath.Join(root, "Assets", logo)}
-	ext := filepath.Ext(path)
-	for _, candidate := range append([]string(nil), candidates...) {
-		if ext != "" {
-			matches, _ := filepath.Glob(strings.TrimSuffix(candidate, ext) + "*" + ext)
-			candidates = append(candidates, matches...)
-			// filepath.Glob is case-sensitive on some Windows Go runtimes,
-			// while Appx manifest resource names are case-insensitive.
-			if entries, err := os.ReadDir(filepath.Dir(candidate)); err == nil {
-				prefix := strings.ToLower(strings.TrimSuffix(filepath.Base(candidate), ext))
-				for _, entry := range entries {
-					name := entry.Name()
-					if !entry.IsDir() && strings.HasPrefix(strings.ToLower(strings.TrimSuffix(name, ext)), prefix) && strings.EqualFold(filepath.Ext(name), ext) {
-						candidates = append(candidates, filepath.Join(filepath.Dir(candidate), name))
-					}
-				}
-			}
+	base := filepath.Base(logo)
+	if base == "." || base == ".." {
+		return nil
+	}
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	seen := map[string]bool{}
+	var variants []logoVariant
+	var dirs []string
+	for _, dir := range []string{filepath.Join(root, filepath.Dir(logo)), filepath.Join(root, "images"), filepath.Join(root, "Assets"), root} {
+		if !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
 		}
 	}
-	for _, candidate := range candidates {
-		if strings.EqualFold(filepath.Ext(candidate), ".png") {
-			if content, err := os.ReadFile(candidate); err == nil && len(content) > 8 {
-				return "data:image/png;base64," + base64.StdEncoding.EncodeToString(content)
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			file := entry.Name()
+			if entry.IsDir() || !strings.EqualFold(filepath.Ext(file), ".png") || seen[strings.ToLower(file)] {
+				continue
 			}
+			if !strings.HasPrefix(strings.ToLower(file), strings.ToLower(name)+".") {
+				continue
+			}
+			path := filepath.Join(dir, file)
+			header := make([]byte, 24)
+			if fileHandle, err := os.Open(path); err == nil {
+				_, _ = io.ReadFull(fileHandle, header)
+				fileHandle.Close()
+			}
+			size := pngSize(header)
+			if size == 0 {
+				continue
+			}
+			seen[strings.ToLower(file)] = true
+			variants = append(variants, logoVariant{path: path, size: size, kind: logoVariantKind(file, name)})
 		}
 	}
-	return ""
+	return variants
+}
+
+// pickLogoVariant 挑像素最合适的一张。同一套图的几个变体（scale / targetsize / 去底板）内容一样，
+// 所以像素优先：正好等于目标尺寸的 > 不小于目标尺寸的最小一张 > 都不够大时最大的一张；
+// 同尺寸时按 scale > targetsize > 去底板，高对比度 / 主题变体只在没得选时才用。
+// 以前按文件名顺序取第一张，拿到的往往是 scale-100 的 44px 小图，放大后一片糊，
+// 哪怕旁边就躺着一张 256px 的 targetsize 原图。
+func pickLogoVariant(variants []logoVariant, target int) (logoVariant, bool) {
+	best := logoVariant{}
+	found := false
+	for _, candidate := range variants {
+		if !found || rankBefore(logoVariantRank(candidate, target), logoVariantRank(best, target)) {
+			best, found = candidate, true
+		}
+	}
+	return best, found
+}
+
+// rankBefore 报告排序键 a 是否排在 b 前面：逐位比较，先分出大小的那一位说了算。
+func rankBefore(a, b [4]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
+}
+
+// logoVariantRank 给变体算排序键：依次比较「是不是主题变体」「够不够大」「离目标多远」「类别」。
+// 等尺寸的 targetsize 是为这个像素数专门画的，排在同样大小的 scale 前面。
+func logoVariantRank(v logoVariant, target int) [4]int {
+	if v.size == target {
+		return [4]int{0, 0, 0, v.kind}
+	}
+	if v.size > target {
+		return [4]int{0, 1, v.size, v.kind}
+	}
+	return [4]int{0, 2, -v.size, v.kind}
+}
+
+// bestPackageLogo 解码清单里最合适的一张 Logo。
+// 几个候选 Logo 按清单优先级排（应用列表图标 > 中磁贴 > 通用 Logo）：取第一张够大的，
+// 全都不够大时退回像素最多的一张。
+func bestPackageLogo(root string, logos []string) *image.RGBA {
+	var largest *image.RGBA
+	largestSize := 0
+	for _, logo := range logos {
+		variant, ok := pickLogoVariant(logoVariants(root, logo), launcherIconSize)
+		if !ok {
+			continue
+		}
+		img := decodePNGFile(variant.path)
+		if img == nil {
+			continue
+		}
+		if variant.size >= launcherIconSize {
+			return img
+		}
+		if variant.size > largestSize {
+			largest, largestSize = img, variant.size
+		}
+	}
+	return largest
+}
+
+// decodePNGFile 读 PNG 并转成直通 alpha 的 RGBA；读不了或解不了时返回 nil。
+func decodePNGFile(path string) *image.RGBA {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	src, err := png.Decode(file)
+	if err != nil {
+		return nil
+	}
+	return imageToRGBA(src)
 }
 
 func registeredAppIconToBase64(appID string) string {
@@ -727,6 +1350,12 @@ func registeredAppIconToBase64(appID string) string {
 			}
 			executable, _, _ := key.GetStringValue("")
 			key.Close()
+			// App Paths 的默认值可能带引号（"C:\...\x.exe"）或用
+			// REG_EXPAND_SZ 存 %变量% 未展开形态，直接喂给 SHGetFileInfo 都会失败。
+			executable = strings.Trim(executable, `"`)
+			if expanded, err := expandEnvStrings(executable); err == nil && expanded != "" {
+				executable = expanded
+			}
 			if icon := fileIconToBase64(executable); icon != "" {
 				root.Close()
 				return icon
@@ -735,6 +1364,24 @@ func registeredAppIconToBase64(appID string) string {
 		root.Close()
 	}
 	return ""
+}
+
+// expandEnvStrings 展开 %变量% 形态的环境变量（App Paths 的 REG_EXPAND_SZ 值）。
+func expandEnvStrings(value string) (string, error) {
+	src, err := windows.UTF16PtrFromString(value)
+	if err != nil {
+		return "", err
+	}
+	// 先取所需长度（字符数），再取展开结果。
+	size, err := windows.ExpandEnvironmentStrings(src, nil, 0)
+	if err != nil || size == 0 {
+		return "", err
+	}
+	dst := make([]uint16, size)
+	if _, err = windows.ExpandEnvironmentStrings(src, &dst[0], size); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(dst), nil
 }
 
 // iunknownVtable 取 COM 对象 vtable 中第 index 个方法地址。
@@ -750,76 +1397,4 @@ func iunknownVtable(comObj unsafe.Pointer, index int) uintptr {
 func iunknownRelease(comObj unsafe.Pointer) {
 	releaseAddr := iunknownVtable(comObj, 2)
 	syscall.Syscall(releaseAddr, 1, uintptr(comObj), 0, 0)
-}
-
-// hbitmapToPNG 将 HBITMAP（32位 BGRA）转为 PNG。
-func hbitmapToPNG(hbm uintptr) ([]byte, error) {
-	var bmp struct {
-		bmType       int32
-		bmWidth      int32
-		bmHeight     int32
-		bmWidthBytes int32
-		bmPlanes     uint16
-		bmBitsPixel  uint16
-		bmBits       uintptr
-	}
-	procGetObjectW.Call(hbm, unsafe.Sizeof(bmp), uintptr(unsafe.Pointer(&bmp)))
-	if bmp.bmWidth == 0 || bmp.bmHeight == 0 {
-		return nil, fmt.Errorf("空位图")
-	}
-	w := int(bmp.bmWidth)
-	h := int(bmp.bmHeight)
-
-	var bi struct {
-		biSize          uint32
-		biWidth         int32
-		biHeight        int32
-		biPlanes        uint16
-		biBitCount      uint16
-		biCompression   uint32
-		biSizeImage     uint32
-		biXPelsPerMeter int32
-		biYPelsPerMeter int32
-		biClrUsed       uint32
-		biClrImportant  uint32
-	}
-	bi.biSize = uint32(unsafe.Sizeof(bi))
-	bi.biWidth = int32(w)
-	bi.biHeight = int32(h)
-	bi.biPlanes = 1
-	bi.biBitCount = 32
-
-	pixels := make([]byte, w*h*4)
-	hdc, _, _ := procGetDC.Call(0)
-	defer procReleaseDC.Call(0, hdc)
-	hdcMem, _, _ := procCreateCompatibleDC.Call(hdc)
-	defer procDeleteDC.Call(hdcMem)
-	procSelectObject.Call(hdcMem, hbm)
-	ok, _, _ := procGetDIBits.Call(hdcMem, hbm, 0, uintptr(h), uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&bi)), 0)
-	if ok == 0 {
-		return nil, fmt.Errorf("GetDIBits 失败")
-	}
-
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			off := (y*w + x) * 4
-			b := pixels[off]
-			g := pixels[off+1]
-			r := pixels[off+2]
-			a := pixels[off+3]
-			dstY := h - 1 - y
-			di := (dstY*w + x) * 4
-			img.Pix[di] = r
-			img.Pix[di+1] = g
-			img.Pix[di+2] = b
-			img.Pix[di+3] = a
-		}
-	}
-	_ = color.RGBAModel
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }

@@ -6,6 +6,23 @@
     <title>GGDesk</title>
 </head>
 <body>
+<!-- 液态玻璃的「透镜」：位移图告诉每个像素该从背景的哪个位置取样（R 管横向、G 管纵向，128 表示不动）。
+     滤镜只负责折射；模糊和饱和度写在 CSS 里，与 url() 同属一条 backdrop-filter，且必须排在 url() 前面——
+     跟在 url() 后面的函数会被丢掉。靠边的一圈向内折射、中间不动，看起来像光穿过一块有厚度的玻璃。
+     三种长宽比各备一张，按元素形状取用。 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <filter id="lens-bar" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><defs><linearGradient id='x' x1='0' y1='0' x2='1' y2='0'><stop offset='0' stop-color='rgb(255,0,0)'/><stop offset='0.025' stop-color='rgb(168,0,0)'/><stop offset='0.06' stop-color='rgb(128,0,0)'/><stop offset='0.94' stop-color='rgb(128,0,0)'/><stop offset='0.975' stop-color='rgb(88,0,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient><linearGradient id='y' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='rgb(0,255,0)'/><stop offset='0.22' stop-color='rgb(0,168,0)'/><stop offset='0.46' stop-color='rgb(0,128,0)'/><stop offset='0.54' stop-color='rgb(0,128,0)'/><stop offset='0.78' stop-color='rgb(0,88,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient></defs><rect width='256' height='256' fill='url(%23x)'/><rect width='256' height='256' fill='url(%23y)' style='mix-blend-mode:screen'/></svg>" result="map" preserveAspectRatio="none" x="0" y="0" width="100%" height="100%"/>
+      <feDisplacementMap in="SourceGraphic" in2="map" scale="56" xChannelSelector="R" yChannelSelector="G"/></filter>
+    <filter id="lens-tile" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><defs><linearGradient id='x' x1='0' y1='0' x2='1' y2='0'><stop offset='0' stop-color='rgb(255,0,0)'/><stop offset='0.12' stop-color='rgb(172,0,0)'/><stop offset='0.3' stop-color='rgb(128,0,0)'/><stop offset='0.7' stop-color='rgb(128,0,0)'/><stop offset='0.88' stop-color='rgb(84,0,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient><linearGradient id='y' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='rgb(0,255,0)'/><stop offset='0.12' stop-color='rgb(0,172,0)'/><stop offset='0.3' stop-color='rgb(0,128,0)'/><stop offset='0.7' stop-color='rgb(0,128,0)'/><stop offset='0.88' stop-color='rgb(0,84,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient></defs><rect width='256' height='256' fill='url(%23x)'/><rect width='256' height='256' fill='url(%23y)' style='mix-blend-mode:screen'/></svg>" result="map" preserveAspectRatio="none" x="0" y="0" width="100%" height="100%"/>
+      <feDisplacementMap in="SourceGraphic" in2="map" scale="72" xChannelSelector="R" yChannelSelector="G"/></filter>
+    <filter id="lens-card" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><defs><linearGradient id='x' x1='0' y1='0' x2='1' y2='0'><stop offset='0' stop-color='rgb(255,0,0)'/><stop offset='0.05' stop-color='rgb(168,0,0)'/><stop offset='0.13' stop-color='rgb(128,0,0)'/><stop offset='0.87' stop-color='rgb(128,0,0)'/><stop offset='0.95' stop-color='rgb(88,0,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient><linearGradient id='y' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='rgb(0,255,0)'/><stop offset='0.06' stop-color='rgb(0,168,0)'/><stop offset='0.17' stop-color='rgb(0,128,0)'/><stop offset='0.83' stop-color='rgb(0,128,0)'/><stop offset='0.94' stop-color='rgb(0,88,0)'/><stop offset='1' stop-color='rgb(0,0,0)'/></linearGradient></defs><rect width='256' height='256' fill='url(%23x)'/><rect width='256' height='256' fill='url(%23y)' style='mix-blend-mode:screen'/></svg>" result="map" preserveAspectRatio="none" x="0" y="0" width="100%" height="100%"/>
+      <feDisplacementMap in="SourceGraphic" in2="map" scale="60" xChannelSelector="R" yChannelSelector="G"/></filter>
+  </defs>
+</svg>
 <div id="app"></div>
 <script src="./src/main.js" type="module"></script>
 </body>

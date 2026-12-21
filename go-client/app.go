@@ -23,7 +23,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.3.0"
+const appVersion = "1.6.0"
 
 type App struct {
 	ctx    context.Context
@@ -34,8 +34,25 @@ type App struct {
 	// scanCancelled 由前端「停止扫描」置位，扫描循环在每个目录/文件处检查。
 	scanCancelled atomic.Bool
 
-	// hotkey 管理全局热键；在 startup 里按配置注册。
+	// hotkey 管理全局热键和各快捷方式自己的启动热键；在 startup 里按配置注册。
 	hotkey *hotkeyService
+
+	// hotkeyPause 是「录制组合键期间暂停热键」的租约计时器，见 PauseHotkeys。
+	hotkeyPause hotkeyLease
+
+	// exitRequested 为真表示这次关闭是明确要退出程序（托盘菜单的「退出 GGDesk」）。
+	// 选了「最小化到托盘」时，别的关闭请求（Alt+F4 等）都会被 beforeClose 改成收进托盘。
+	exitRequested atomic.Bool
+
+	// tray 是右下角的托盘图标：窗口收进托盘或隐藏到后台之后，靠它唤回和退出。
+	tray *trayService
+
+	// readSettings 是读设置包的另一条路，只给测试用（换成不碰真实 config.ini 的实现）；为空时走 GetSettingsBundle。
+	readSettings func() (SettingsBundle, error)
+
+	// hotkeysManuallyPaused 为真表示用户在托盘菜单里关掉了全部热键（比如玩游戏期间）。
+	// 和录制组合键时的临时暂停不同：一直停到用户自己打开，重启后不再保留。
+	hotkeysManuallyPaused atomic.Bool
 }
 
 // scanEventName 是扫描进度事件的名称，前端 EventsOn 订阅同名事件。
@@ -74,6 +91,11 @@ type Shortcut struct {
 	RunCount   int    `json:"runCount"`
 	Pinned     bool   `json:"pinned"`
 	AddedAt    string `json:"addedAt"`
+	LastRunAt  string `json:"lastRunAt"`
+	// Hotkey 是这条快捷方式自己的全局启动热键（规范形式，如 Ctrl+Alt+Q）；空串表示没有。
+	Hotkey string `json:"hotkey"`
+	// Aliases 是搜索用的别名（空格分隔，如 "wx weixin 微信"）；搜索时名称和别名都会匹配，别名同样支持拼音。
+	Aliases string `json:"aliases"`
 }
 
 type ShortcutFilter struct {
@@ -104,7 +126,7 @@ type ScanResult struct {
 }
 
 func NewApp() *App {
-	return &App{hotkey: &hotkeyService{}}
+	return &App{hotkey: &hotkeyService{}, tray: &trayService{}}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -114,10 +136,25 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	if a.hotkey != nil {
+		a.hotkey.onLaunch = a.launchFromHotkey
+		a.hotkey.summonPosition = a.popupPositionSetting
 		a.hotkey.start(ctx, a.hotkeySetting())
+		// 各快捷方式自己的热键要等热键线程起来才注册得上。
+		a.syncHotkeys()
 	}
+	if a.tray != nil {
+		a.tray.onExit = a.quitFromTray
+		a.tray.onSettings = a.openSettingsFromTray
+		a.tray.paused = func() bool { return a.HotkeysPaused() }
+		a.tray.togglePause = a.toggleHotkeysFromTray
+		a.tray.summonPosition = a.popupPositionSetting
+		a.tray.start(ctx)
+	}
+	a.applyWindowTheme()
 	a.applyAlwaysOnTop()
 	a.restoreWindowGeometry()
+	warmIconSources()
+	warmAppList()
 	// 自动备份放最后台执行，不挡启动。
 	go a.autoBackup()
 }
@@ -156,14 +193,26 @@ func (a *App) autoBackup() {
 		needBackup = false
 	}
 	if needBackup {
-		if _, err := a.BackupDatabase(); err != nil {
+		if _, err := a.AutoBackupDatabase(); err != nil {
 			log.Println("auto backup:", err)
 		} else {
 			a.saveSettingValue("last_auto_backup", today)
 			_, _ = a.CleanOldBackups(10)
 		}
 	}
+	if db := a.currentDB(); db != nil {
+		_, _ = db.Exec(`PRAGMA optimize`)
+	}
+	// 软删除行保留 30 天供撤销，之后彻底清掉，避免库文件随使用无限增长。
+	a.purgeSoftDeleted(30 * 24 * time.Hour)
 	cleanupOldLogs(30 * 24 * time.Hour)
+}
+
+// currentDB 加锁读取当前数据库连接，避免异步 goroutine 与 ResetDatabase/RestoreBackup 产生空指针竞态。
+func (a *App) currentDB() *sql.DB {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.db
 }
 
 // cleanupOldLogs 删除超过 maxAge 的按天日志，防止 logs 目录无限增长。
@@ -182,19 +231,6 @@ func cleanupOldLogs(maxAge time.Duration) {
 			_ = os.Remove(filepath.Join(dataDir(), "logs", entry.Name()))
 		}
 	}
-}
-
-// hotkeySetting 读取配置里的全局热键；配置读不到时退回默认值。
-func (a *App) hotkeySetting() string {
-	bundle, err := a.GetSettingsBundle()
-	if err != nil {
-		return defaultSettings["hotkey"]
-	}
-	value := strings.TrimSpace(bundle.Settings["hotkey"])
-	if value == "" {
-		return defaultSettings["hotkey"]
-	}
-	return value
 }
 
 // LogFrontend 供前端把日志/错误传到后端日志（无 devtools 时的调试通道）。
@@ -228,7 +264,14 @@ func (a *App) ensureDB() error {
 	db.SetMaxOpenConns(1)
 	a.db = db
 	a.dbPath = dbPath
-	return a.initSchema()
+	if err := a.initSchema(); err != nil {
+		return err
+	}
+	// PRAGMA optimize 让 SQLite 按实际使用情况整理统计信息与索引。
+	if _, err := db.Exec(`PRAGMA optimize`); err != nil {
+		return err
+	}
+	return nil
 }
 
 func locateDatabase() (string, error) {
@@ -248,7 +291,8 @@ func (a *App) initSchema() error {
 			category TEXT DEFAULT '默认',
 			run_count INTEGER DEFAULT 0,
 			is_pinned BOOLEAN DEFAULT 0,
-			added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+			added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			last_run_at TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS categories (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,12 +320,24 @@ func (a *App) initSchema() error {
 	if err := a.ensureColumn("shortcuts", "is_pinned", "BOOLEAN DEFAULT 0"); err != nil {
 		return err
 	}
+	// 记录最近一次启动时间，用于首页「最近使用」分区。
+	if err := a.ensureColumn("shortcuts", "last_run_at", "TEXT"); err != nil {
+		return err
+	}
 	// 软删除列：支持「已移除」的撤销；NULL 表示正常，非空表示已删除时间。
 	if err := a.ensureColumn("shortcuts", "deleted_at", "TIMESTAMP"); err != nil {
 		return err
 	}
 	// 自定义排序列：仅「自定义」排序方式读取；0 表示从未手动排序。
 	if err := a.ensureColumn("shortcuts", "sort_order", "INTEGER DEFAULT 0"); err != nil {
+		return err
+	}
+	// 每条快捷方式自己的全局热键（规范形式如 Ctrl+Alt+Q）；空表示没有。
+	if err := a.ensureColumn("shortcuts", "hotkey", "TEXT"); err != nil {
+		return err
+	}
+	// 搜索别名：名称之外的检索词（wx / weixin / 微信 都能找到「微信」）。
+	if err := a.ensureColumn("shortcuts", "aliases", "TEXT"); err != nil {
 		return err
 	}
 	// 一次性回填：把从未排序的行按录入顺序编号，之后的插入都显式取 max+1。
@@ -300,6 +356,10 @@ func (a *App) initSchema() error {
 		return err
 	}
 	if _, err := a.db.Exec(`DELETE FROM categories WHERE TRIM(name) = ?`, reservedCategoryName); err != nil {
+		return err
+	}
+	// 旧规格的图标缓存已不会被读取，启动时顺手清掉，省得白占库文件空间。
+	if _, err := a.db.Exec(`DELETE FROM icon_cache WHERE key NOT LIKE ?`, iconCacheVersion+"|%"); err != nil {
 		return err
 	}
 	return a.backfillCategories()
@@ -377,21 +437,18 @@ func (a *App) GetOverview() (Overview, error) {
 	}, nil
 }
 
+// shortcutSelect 是 ListShortcuts 一类查询统一使用的列清单。
+const shortcutSelect = `SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
+		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
+		COALESCE(is_pinned, 0), COALESCE(added_at, ''), COALESCE(last_run_at, ''), COALESCE(hotkey, ''),
+		COALESCE(aliases, '')
+		FROM shortcuts`
+
 func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
-	orderBy := "LOWER(name) ASC"
-	switch filter.SortBy {
-	case "count":
-		orderBy = "run_count DESC, LOWER(name) ASC"
-	case "added":
-		orderBy = "added_at DESC"
-	case "custom":
-		orderBy = "sort_order ASC, LOWER(name) ASC"
-	}
-	// 置顶项永远排在最前，其余按用户选择的方式排序。
-	orderBy = "COALESCE(is_pinned, 0) DESC, " + orderBy
+	orderBy := shortcutOrderBy(filter.SortBy)
 
 	query := strings.TrimSpace(filter.Query)
 	category := strings.TrimSpace(filter.Category)
@@ -404,19 +461,75 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	if query != "" {
 		// 用户输入里的 % _ 是 LIKE 通配符，必须转义，否则搜 "100%" 会变成前缀匹配。
 		like := "%" + escapeLike(strings.ToLower(query)) + "%"
-		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(COALESCE(exe_path, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\')`)
-		args = append(args, like, like, like)
+		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(COALESCE(exe_path, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(aliases, '')) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like, like)
 	}
 
-	sqlText := `SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
-		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
-		COALESCE(is_pinned, 0), COALESCE(added_at, '')
-		FROM shortcuts`
-	if len(where) > 0 {
-		sqlText += " WHERE " + strings.Join(where, " AND ")
+	sqlText := shortcutSelect + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderBy
+	shortcuts, err := a.queryShortcuts(sqlText, args...)
+	if err != nil {
+		return nil, err
 	}
-	sqlText += " ORDER BY " + orderBy
+	// LIKE 只认名称 / 路径 / 分类 / 别名本身的字面；再按拼音、首字母、去空格的连写补一轮，排在直接匹配的后面。
+	if folded := foldSearchQuery(query); folded != "" {
+		extra, err := a.fuzzyShortcuts(folded, category, orderBy, shortcuts)
+		if err != nil {
+			return nil, err
+		}
+		shortcuts = append(shortcuts, extra...)
+	}
+	return shortcuts, nil
+}
 
+// shortcutOrderBy 按用户选择的排序方式生成 ORDER BY；置顶项永远排在最前。
+func shortcutOrderBy(sortBy string) string {
+	orderBy := "LOWER(name) ASC"
+	switch sortBy {
+	case "count":
+		orderBy = "run_count DESC, LOWER(name) ASC"
+	case "added":
+		orderBy = "added_at DESC"
+	case "custom":
+		orderBy = "sort_order ASC, LOWER(name) ASC"
+	}
+	return "COALESCE(is_pinned, 0) DESC, " + orderBy
+}
+
+// fuzzyShortcuts 找出 LIKE 匹配不到、但按拼音 / 首字母 / 连写能命中的结果，
+// 按命中程度从准到模糊排列（同级保持原排序），direct 是已经直接命中的结果。
+func (a *App) fuzzyShortcuts(folded, category, orderBy string, direct []Shortcut) ([]Shortcut, error) {
+	seen := make(map[int64]bool, len(direct))
+	for _, s := range direct {
+		seen[s.ID] = true
+	}
+	where := "deleted_at IS NULL"
+	args := []any{}
+	if category != "" && category != "全部" {
+		where += " AND category = ?"
+		args = append(args, category)
+	}
+	candidates, err := a.queryShortcuts(shortcutSelect+" WHERE "+where+" ORDER BY "+orderBy, args...)
+	if err != nil {
+		return nil, err
+	}
+	ranked := []rankedShortcut{}
+	for _, s := range candidates {
+		if seen[s.ID] {
+			continue
+		}
+		if rank := shortcutMatchRank(s, folded); rank > 0 {
+			ranked = append(ranked, rankedShortcut{rank: rank, shortcut: s})
+		}
+	}
+	sortRanked(ranked)
+	result := make([]Shortcut, 0, len(ranked))
+	for _, item := range ranked {
+		result = append(result, item.shortcut)
+	}
+	return result, nil
+}
+
+func (a *App) queryShortcuts(sqlText string, args ...any) ([]Shortcut, error) {
 	rows, err := a.db.Query(sqlText, args...)
 	if err != nil {
 		return nil, err
@@ -426,7 +539,7 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	shortcuts := []Shortcut{}
 	for rows.Next() {
 		var s Shortcut
-		if err := rows.Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt, &s.LastRunAt, &s.Hotkey, &s.Aliases); err != nil {
 			return nil, err
 		}
 		shortcuts = append(shortcuts, s)
@@ -590,18 +703,30 @@ func (a *App) RenameCategory(oldName, newName string) error {
 	if oldName == defaultCategory {
 		return errors.New("默认分类不能重命名")
 	}
+	if oldName == newName {
+		return nil
+	}
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, newName); err != nil {
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE name = ?`, newName).Scan(&exists); err != nil {
 		return err
+	}
+	if exists == 0 {
+		// 目标分类名不存在：就地改名以保留原 sort_order。
+		if _, err := tx.Exec(`UPDATE categories SET name = ? WHERE name = ?`, newName, oldName); err != nil {
+			return err
+		}
+	} else {
+		// 目标分类已存在：合并快捷方式后删除旧分类。
+		if _, err := tx.Exec(`DELETE FROM categories WHERE name = ?`, oldName); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`UPDATE shortcuts SET category = ? WHERE category = ?`, newName, oldName); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM categories WHERE name = ?`, oldName); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -640,7 +765,7 @@ func (a *App) UpdateShortcutCategory(id int64, category string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, category); err != nil {
+	if _, err := a.db.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))`, category); err != nil {
 		return err
 	}
 	_, err = a.db.Exec(`UPDATE shortcuts SET category = ? WHERE id = ?`, category, id)
@@ -673,6 +798,7 @@ func (a *App) UpdateShortcutName(id int64, name string) error {
 }
 
 // DeleteShortcut 软删除：只打删除标记，列表立刻消失，但短期内可撤销。
+// 它的热键随即注销——按了不该再启动一个已经移走的条目；热键本身留在行里，撤销时自动装回。
 func (a *App) DeleteShortcut(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
@@ -684,10 +810,11 @@ func (a *App) DeleteShortcut(id int64) error {
 	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
 		return sql.ErrNoRows
 	}
+	a.syncHotkeys()
 	return nil
 }
 
-// UndoDeleteShortcut 撤销软删除，恢复显示。
+// UndoDeleteShortcut 撤销软删除，恢复显示；行上带着的热键也一并装回。
 func (a *App) UndoDeleteShortcut(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
@@ -699,6 +826,7 @@ func (a *App) UndoDeleteShortcut(id int64) error {
 	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
 		return sql.ErrNoRows
 	}
+	a.syncHotkeys()
 	return nil
 }
 
@@ -747,7 +875,7 @@ func (a *App) AutoClassify() (int, error) {
 		return 0, err
 	}
 	changed := 0
-	for _, s := range shortcuts {
+	for _, s := range withoutSystemCommands(shortcuts) {
 		next := SuggestCategory(s.Name, s.ExePath, s.SourceType)
 		if next != "" && next != s.Category {
 			if err := a.UpdateShortcutCategory(s.ID, next); err != nil {
@@ -759,6 +887,26 @@ func (a *App) AutoClassify() (int, error) {
 	return changed, nil
 }
 
+// appListFileTarget 应用列表（shell:AppsFolder）条目的 ID 若是真实文件且文件还在，
+// 返回可直接启动的文件路径。ID 可能写成"已知文件夹 GUID + 相对路径"或带环境变量，这里一并展开。
+func appListFileTarget(target string) (string, bool) {
+	target = strings.TrimSpace(target)
+	if real := expandKnownFolderPrefix(target); real != target {
+		target = real
+	}
+	if !looksLikeFilesystemPath(target) {
+		return "", false
+	}
+	if expanded, err := expandTargetPath(target); err == nil && expanded != "" {
+		target = expanded
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return target, true
+}
+
 func (a *App) LaunchShortcut(id int64) error {
 	if err := a.ensureDB(); err != nil {
 		return err
@@ -767,28 +915,54 @@ func (a *App) LaunchShortcut(id int64) error {
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" && s.SourceType == "uwp" && strings.TrimSpace(s.Args) != "" {
-		cmd = exec.Command("explorer.exe", s.Args)
-	} else {
-		target := s.ExePath
-		if strings.TrimSpace(target) == "" {
-			target = s.LnkPath
+	// 系统命令（关机、锁屏、任务管理器……）不指向文件，按定义直接执行。
+	if s.SourceType == "system" {
+		if err := executeSystemCommand(s.ExePath); err != nil {
+			return err
 		}
-		if strings.TrimSpace(target) == "" {
-			return errors.New("快捷方式路径为空")
-		}
-		if runtime.GOOS == "windows" {
-			cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", target)
-		} else {
-			cmd = exec.Command("open", target)
-		}
+		a.markLaunched(id)
+		return nil
 	}
-	if err := cmd.Start(); err != nil {
+	if args := appListLaunchArgs(s.ExePath, s.Args); runtime.GOOS == "windows" && s.SourceType == "uwp" && args != "" {
+		if err := launchAppListEntry(s.ExePath, args); err != nil {
+			return err
+		}
+		a.markLaunched(id)
+		return nil
+	}
+	target := strings.TrimSpace(s.ExePath)
+	if target == "" {
+		target = strings.TrimSpace(s.LnkPath)
+	}
+	if target == "" {
+		return errors.New("快捷方式路径为空")
+	}
+	// 关键字搜索（网址带 {q} 的网页快捷方式）直接打开时把占位符去掉：点磁贴 = 打开这个网站的搜索页，
+	// 「关键字 + 内容」才是带着内容去搜。
+	if s.SourceType == "url" {
+		target = fillSearchTemplate(target, "")
+	}
+	// 开了「已运行则切到窗口」：这个程序已经开着窗口就把它叫到前台，不再开第二个。
+	if a.focusRunning() && focusExistingWindow(s) {
+		a.markLaunched(id)
+		return nil
+	}
+	if err := launchTarget(target, shellArgs(target, s.Args)); err != nil {
 		return err
 	}
-	_, _ = a.db.Exec(`UPDATE shortcuts SET run_count = run_count + 1 WHERE id = ?`, id)
+	a.markLaunched(id)
 	return nil
+}
+
+// markLaunched 记录一次启动：累计次数并写入时间戳，供首页「最近使用」分区排序。
+// 启动失败不该阻断流程，所以错误直接丢弃。
+func (a *App) markLaunched(id int64) {
+	if a.db == nil {
+		return
+	}
+	_, _ = a.db.Exec(`UPDATE shortcuts
+		SET run_count = COALESCE(run_count, 0) + 1, last_run_at = ?
+		WHERE id = ?`, time.Now().Format("2006-01-02 15:04:05"), id)
 }
 
 func (a *App) LaunchShortcutAsAdmin(id int64) error {
@@ -799,18 +973,21 @@ func (a *App) LaunchShortcutAsAdmin(id int64) error {
 	if err != nil {
 		return err
 	}
+	if s.SourceType == "system" {
+		return errors.New("系统命令不支持管理员启动")
+	}
 	target := shortcutFileTarget(s)
 	if target == "" {
 		return errors.New("没有可用于管理员启动的文件目标")
 	}
-	args := strings.TrimSpace(s.Args)
-	if strings.EqualFold(filepath.Ext(target), ".lnk") || strings.HasPrefix(strings.ToLower(args), "shell:appsfolder") {
-		args = ""
+	if s.SourceType == "folder" {
+		return errors.New("文件夹不支持管理员启动")
 	}
+	args := shellArgs(target, s.Args)
 	if err := launchElevated(target, args); err != nil {
 		return err
 	}
-	_, _ = a.db.Exec(`UPDATE shortcuts SET run_count = run_count + 1 WHERE id = ?`, id)
+	a.markLaunched(id)
 	return nil
 }
 
@@ -825,13 +1002,31 @@ func (a *App) GetShortcutTarget(id int64) (string, error) {
 	if s.SourceType == "url" && strings.TrimSpace(s.ExePath) != "" {
 		return strings.TrimSpace(s.ExePath), nil
 	}
+	if s.SourceType == "system" {
+		return "", errors.New("系统命令没有可复制的目标路径")
+	}
 	if target := shortcutFileTarget(s); target != "" {
 		return target, nil
 	}
-	if s.SourceType == "uwp" && strings.TrimSpace(s.Args) != "" {
-		return strings.TrimSpace(s.Args), nil
+	if s.SourceType == "uwp" {
+		if args := appListLaunchArgs(s.ExePath, s.Args); args != "" {
+			return args, nil
+		}
 	}
 	return "", errors.New("没有可复制的目标路径")
+}
+
+// appListLaunchArgs 返回把应用列表条目交给 explorer.exe 时用的参数。
+// 行里存了 shell:AppsFolder\… 就原样用；没存的按条目 ID 现拼，启动不该依赖入库时那一列写没写。
+func appListLaunchArgs(exePath, args string) string {
+	if args = strings.TrimSpace(args); args != "" {
+		return args
+	}
+	id := strings.TrimSpace(exePath)
+	if id == "" {
+		return ""
+	}
+	return `shell:AppsFolder\` + id
 }
 
 func shortcutFileTarget(s Shortcut) string {
@@ -863,6 +1058,9 @@ func (a *App) OpenFileLocation(id int64) error {
 	if s.SourceType == "url" {
 		return errors.New("网页快捷方式没有文件位置")
 	}
+	if s.SourceType == "system" {
+		return errors.New("系统命令没有文件位置")
+	}
 	target := s.ExePath
 	if _, err := os.Stat(target); err != nil && s.LnkPath != "" {
 		target = s.LnkPath
@@ -880,9 +1078,10 @@ func (a *App) getShortcut(id int64) (Shortcut, error) {
 	var s Shortcut
 	err := a.db.QueryRow(`SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_path, ''), COALESCE(args, ''),
 		COALESCE(source_type, ''), COALESCE(category, '默认'), COALESCE(run_count, 0),
-		COALESCE(is_pinned, 0), COALESCE(added_at, '')
+		COALESCE(is_pinned, 0), COALESCE(added_at, ''), COALESCE(last_run_at, ''), COALESCE(hotkey, ''),
+		COALESCE(aliases, '')
 		FROM shortcuts WHERE id = ? AND deleted_at IS NULL`, id).
-		Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt)
+		Scan(&s.ID, &s.Name, &s.ExePath, &s.LnkPath, &s.Args, &s.SourceType, &s.Category, &s.RunCount, &s.Pinned, &s.AddedAt, &s.LastRunAt, &s.Hotkey, &s.Aliases)
 	return s, err
 }
 
@@ -1078,14 +1277,31 @@ func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, 
 		}
 		report("start_menu", lnk)
 		target := targets[i]
-		if target == "" || !strings.EqualFold(filepath.Ext(target), ".exe") {
+		if target == "" {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(lnk), filepath.Ext(lnk))
+		// 网页快捷方式（.lnk 指向 http/https）：按 url 类型收进结果，
+		// 复用同一套去重与黑名单形态（URL 无文件名可查，跳过黑名单）。
+		if looksLikeURL(target) {
+			if !add(ScanResult{
+				Name:       name,
+				ExePath:    target,
+				LnkPath:    lnk,
+				SourceType: "url",
+				RootPath:   filepath.Dir(lnk),
+			}) {
+				return true
+			}
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(target), ".exe") {
 			continue
 		}
 		base := strings.ToLower(filepath.Base(target))
 		if blocklist[base] {
 			continue
 		}
-		name := strings.TrimSuffix(filepath.Base(lnk), filepath.Ext(lnk))
 		if !add(ScanResult{
 			Name:       name,
 			ExePath:    target,
@@ -1184,21 +1400,25 @@ func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes
 			return nil
 		}
 		size := info.Size()
-		if useSize && (size < int64(minBytes) || size > int64(maxBytes)) {
+		// maxBytes 为 0（规则里 max_mb 留空）时不设上限，避免干掉所有文件。
+		if useSize && (size < int64(minBytes) || (maxBytes > 0 && size > int64(maxBytes))) {
 			return nil
 		}
 
 		full := path
 		if !smartRoot {
-			// 平铺模式：直接列出每个 exe。
-			add(ScanResult{
+			// 平铺模式：直接列出每个 exe；add 返回 false（达上限/取消）时终止遍历，
+			// 否则 10 万文件的目录树会在已满后仍然空转走完。
+			if !add(ScanResult{
 				Name:         strings.TrimSuffix(name, filepath.Ext(name)),
 				ExePath:      full,
 				SourceType:   "custom",
 				RootPath:     filepath.Dir(full),
 				AllExes:      []ScanExeInfo{{Path: full, Name: name, Size: size, RelPath: relPath(full, customPath)}},
 				SelectedExes: []string{full},
-			})
+			}) {
+				return filepath.SkipAll
+			}
 			return nil
 		}
 
@@ -1216,8 +1436,11 @@ func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes
 		return nil
 	})
 
-	// smart_root 后处理：每目录评分选最优。
+	// smart_root 后处理：每目录评分选最优；达到上限或取消时停止产出。
 	for _, dir := range dirOrder {
+		if a.scanCancelled.Load() {
+			break
+		}
 		candidates := byDir[dir]
 		if len(candidates) == 0 {
 			continue
@@ -1236,14 +1459,16 @@ func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes
 		if selected != "" {
 			selectedList = append(selectedList, selected)
 		}
-		add(ScanResult{
+		if !add(ScanResult{
 			Name:         programName,
 			ExePath:      selected,
 			SourceType:   "custom",
 			RootPath:     dir,
 			AllExes:      ranked,
 			SelectedExes: selectedList,
-		})
+		}) {
+			break
+		}
 	}
 }
 
@@ -1373,26 +1598,40 @@ func (a *App) AddScanResults(results []ScanResult) (int, error) {
 		if !r.Selected {
 			continue
 		}
+		exePath := strings.TrimSpace(r.ExePath)
+		lnkPath := strings.TrimSpace(r.LnkPath)
+		if exePath == "" && lnkPath == "" {
+			continue
+		}
 		name := strings.TrimSpace(r.Name)
 		if name == "" {
-			name = strings.TrimSuffix(filepath.Base(r.ExePath), filepath.Ext(r.ExePath))
+			base := exePath
+			if base == "" {
+				base = lnkPath
+			}
+			name = strings.TrimSuffix(filepath.Base(base), filepath.Ext(base))
 		}
 		category := cleanCategory(r.Category)
 		if category == "" {
-			category = SuggestCategory(name, r.ExePath, r.SourceType)
+			category = SuggestCategory(name, exePath, r.SourceType)
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO categories (name) VALUES (?)`, category); err != nil {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))`, category); err != nil {
 			return count, err
 		}
 		var id int64
-		err := tx.QueryRow(`SELECT id FROM shortcuts WHERE exe_path = ? AND deleted_at IS NULL`, r.ExePath).Scan(&id)
+		var err error
+		if exePath != "" {
+			err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(exe_path) = LOWER(?) AND deleted_at IS NULL`, exePath).Scan(&id)
+		} else {
+			err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(lnk_path) = LOWER(?) AND deleted_at IS NULL`, lnkPath).Scan(&id)
+		}
 		if err == sql.ErrNoRows {
 			_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at, sort_order)
 				VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
-				name, r.ExePath, r.LnkPath, r.SourceType, r.Args, category, time.Now().Format(time.RFC3339))
+				name, exePath, lnkPath, r.SourceType, r.Args, category, time.Now().Format(time.RFC3339))
 		} else if err == nil {
 			_, err = tx.Exec(`UPDATE shortcuts SET name = ?, lnk_path = ?, source_type = ?, args = ?, category = ? WHERE id = ?`,
-				name, r.LnkPath, r.SourceType, r.Args, category, id)
+				name, lnkPath, r.SourceType, r.Args, category, id)
 		}
 		if err != nil {
 			return count, err
@@ -1433,7 +1672,14 @@ func cleanCategory(name string) string {
 }
 
 func normalizeTarget(value string) string {
-	return strings.ToLower(strings.TrimSpace(filepath.Clean(value)))
+	clean := strings.TrimSpace(value)
+	if clean == "" {
+		return ""
+	}
+	if looksLikeURL(clean) {
+		return strings.ToLower(clean)
+	}
+	return strings.ToLower(filepath.Clean(clean))
 }
 
 // escapeLike 转义 LIKE 通配符，配合 ESCAPE '\' 使用。
@@ -1444,4 +1690,22 @@ func escapeLike(value string) string {
 func looksLikeFilesystemPath(value string) bool {
 	value = strings.TrimSpace(value)
 	return strings.Contains(value, ":\\") || strings.Contains(value, ":/") || strings.HasPrefix(value, "\\\\")
+}
+
+// isShellVirtualPath 判断 shell:AppsFolder\... 这类由资源管理器解析的虚拟路径。
+func isShellVirtualPath(target string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(target)), "shell:")
+}
+
+// shellArgs 清理不应透传给启动器的参数：.lnk / 网址 / shell 虚拟路径自带启动信息，
+// 再附加参数会导致解析失败。
+func shellArgs(target, args string) string {
+	args = strings.TrimSpace(args)
+	if looksLikeURL(target) || isShellVirtualPath(target) || strings.EqualFold(filepath.Ext(target), ".lnk") {
+		return ""
+	}
+	if isShellVirtualPath(args) {
+		return ""
+	}
+	return args
 }

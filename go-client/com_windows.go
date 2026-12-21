@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	ole "github.com/go-ole/go-ole"
@@ -20,70 +21,25 @@ type AppRecord struct {
 	AppID string `json:"appId"`
 }
 
-// resolveShortcut 通过 WScript.Shell 读取 .lnk 的真实目标路径。
-// 对应 Python core_discovery.py 中 scan_start_menu 对 TargetPath 的解析。
-func resolveShortcut(lnkPath string) (string, error) {
-	if _, err := os.Stat(lnkPath); err != nil {
-		return "", err
-	}
-
-	// 每个调用独立初始化/释放 COM，避免跨线程公寓问题。
-	ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
-	defer ole.CoUninitialize()
-
-	unknown, err := oleutil.CreateObject("WScript.Shell")
-	if err != nil {
-		return "", fmt.Errorf("创建 WScript.Shell: %w", err)
-	}
-	defer unknown.Release()
-
-	shell, err := unknown.QueryInterface(ole.IID_IDispatch)
-	if err != nil {
-		return "", fmt.Errorf("查询 IDispatch: %w", err)
-	}
-	defer shell.Release()
-
-	// CreateShortcut(lnkPath) -> 返回快捷方式对象。
-	// 注意：ToIDispatch() 不增加引用计数，返回的就是 VARIANT 内部同一指针；
-	// 因此只 Clear VARIANT（它会 Release），绝不能再 Release 派生的 dispatch，否则 double free。
-	scVariant, err := oleutil.CallMethod(shell, "CreateShortcut", lnkPath)
-	if err != nil {
-		return "", fmt.Errorf("CreateShortcut: %w", err)
-	}
-	defer scVariant.Clear()
-
-	sc := scVariant.ToIDispatch()
-	if sc == nil {
-		return "", errors.New("快捷方式对象为空")
-	}
-
-	targetVariant, err := oleutil.GetProperty(sc, "TargetPath")
-	if err != nil {
-		return "", fmt.Errorf("读取 TargetPath: %w", err)
-	}
-	defer targetVariant.Clear()
-
-	target := strings.TrimSpace(targetVariant.ToString())
-	return target, nil
-}
-
 // resolveShortcutsBatch 批量解析多个 .lnk，单次 COM 初始化，性能更优。
 // 返回每个 lnk 对应的目标路径（解析失败的为空字符串）。
 func resolveShortcutsBatch(lnkPaths []string) []string {
 	results := make([]string, len(lnkPaths))
+	withComShell(func() { resolveShortcutsInto(lnkPaths, results) })
+	return results
+}
 
-	ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
-	defer ole.CoUninitialize()
-
+// resolveShortcutsInto 在已初始化 COM 的线程上逐个解析 .lnk；调用方负责线程与 COM 环境。
+func resolveShortcutsInto(lnkPaths []string, results []string) {
 	unknown, err := oleutil.CreateObject("WScript.Shell")
 	if err != nil {
-		return results
+		return
 	}
 	defer unknown.Release()
 
 	shell, err := unknown.QueryInterface(ole.IID_IDispatch)
 	if err != nil {
-		return results
+		return
 	}
 	defer shell.Release()
 
@@ -108,16 +64,55 @@ func resolveShortcutsBatch(lnkPaths []string) []string {
 		// 仅 Clear VARIANT（会 Release 内部 dispatch），不再单独 Release sc。
 		scVariant.Clear()
 	}
-	return results
 }
 
 // enumerateUWPApps 通过 Shell.Application 枚举 shell:AppsFolder，
 // 返回已安装的 UWP / Microsoft Store 应用列表。
 // 对应 Python core_discovery.py 的 scan_uwp_apps。
-func enumerateUWPApps() ([]AppRecord, error) {
-	ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
-	defer ole.CoUninitialize()
+func enumerateUWPApps() (apps []AppRecord, err error) {
+	apps = []AppRecord{}
+	withComShell(func() { apps, err = enumerateUWPAppsInSTA() })
+	return apps, err
+}
 
+// enumerateUWPAppsInSTA 在已初始化 COM 的线程上枚举 AppsFolder；调用方负责线程与 COM 环境。
+// 只返回真正的应用包（AUMID 形态：PackageFamilyName!AppId）。
+func enumerateUWPAppsInSTA() ([]AppRecord, error) {
+	items, err := appsFolderItemsInSTA()
+	if err != nil {
+		return nil, err
+	}
+	apps := []AppRecord{}
+	for _, item := range items {
+		// 系统残留项（如空名 / 以 "Microsoft.SharePoint" 之类的框架）会被 AUMID 形态过滤。
+		if strings.Contains(item.AppID, "!") || strings.HasPrefix(item.AppID, "windowsCommunications") {
+			apps = append(apps, item)
+		}
+	}
+	return apps, nil
+}
+
+// appsFolderItemIDs 返回 shell:AppsFolder 里当前全部条目的 ID 集合。
+// 开始菜单里的桌面程序、已卸载应用的残留项都在这里见分晓：ID 不在集合里，入口就已经不存在了。
+// known=false 表示枚举失败或一枚条目都没拿到，调用方此时不该据此下结论。
+func appsFolderItemIDs() (ids map[string]bool, known bool) {
+	ids = map[string]bool{}
+	withComShell(func() {
+		items, err := appsFolderItemsInSTA()
+		if err != nil || len(items) == 0 {
+			return
+		}
+		for _, item := range items {
+			ids[item.AppID] = true
+		}
+		known = true
+	})
+	return ids, known
+}
+
+// appsFolderItemsInSTA 枚举 shell:AppsFolder 的全部条目（显示名 + ID）；调用方负责线程与 COM 环境。
+// ID 的形态很多：应用包是 PackageFamilyName!AppId，开始菜单里的桌面程序是它的解析路径。
+func appsFolderItemsInSTA() ([]AppRecord, error) {
 	unknown, err := oleutil.CreateObject("Shell.Application")
 	if err != nil {
 		return nil, fmt.Errorf("创建 Shell.Application: %w", err)
@@ -162,9 +157,10 @@ func enumerateUWPApps() ([]AppRecord, error) {
 	count := int(countVariant.Val)
 	countVariant.Clear()
 
-	apps := []AppRecord{}
+	records := []AppRecord{}
 	for i := 0; i < count; i++ {
-		itemVariant, err := oleutil.GetProperty(items, "Item", i)
+		// Item 是带参数的方法，必须按方法调用：按属性读取会报"找不到成员"，整份列表悄悄变成空的。
+		itemVariant, err := oleutil.CallMethod(items, "Item", i)
 		if err != nil {
 			continue
 		}
@@ -178,19 +174,13 @@ func enumerateUWPApps() ([]AppRecord, error) {
 		// Path: 对 UWP 是 AUMID（如 Microsoft.WindowsCalculator_...!App）。
 		name := dispatchString(item, "Name")
 		path := dispatchString(item, "Path")
-
-		// 过滤掉非应用条目：UWP 的 Path 通常是 AUMID（不含盘符路径）。
-		// 系统残留项（如空名/以 "Microsoft.SharePoint" 之类的框架）会被 AUMID 形态过滤。
 		if strings.TrimSpace(name) != "" && strings.TrimSpace(path) != "" {
-			// AUMID 形态：PackageFamilyName!AppId，必含 "!"。
-			if strings.Contains(path, "!") || strings.HasPrefix(path, "windowsCommunications") {
-				apps = append(apps, AppRecord{Name: name, AppID: path})
-			}
+			records = append(records, AppRecord{Name: name, AppID: path})
 		}
 		// 仅 Clear VARIANT（会 Release 内部 dispatch），不再单独 Release item。
 		itemVariant.Clear()
 	}
-	return apps, nil
+	return records, nil
 }
 
 // dispatchString 安全读取 IDispatch 的字符串属性。
@@ -204,6 +194,54 @@ func dispatchString(disp *ole.IDispatch, name string) string {
 	}
 	defer v.Clear()
 	return v.ToString()
+}
+
+// shortcutIconSource 读出快捷方式的图标来源：返回「资源文件, 序号」。
+// 快捷方式单独设了图标就用它，否则用它的目标文件（序号 0）。
+func shortcutIconSource(lnk string) (location string, index int) {
+	withComShell(func() {
+		unknown, err := oleutil.CreateObject("WScript.Shell")
+		if err != nil {
+			return
+		}
+		defer unknown.Release()
+		shell, err := unknown.QueryInterface(ole.IID_IDispatch)
+		if err != nil {
+			return
+		}
+		defer shell.Release()
+		scVariant, err := oleutil.CallMethod(shell, "CreateShortcut", lnk)
+		if err != nil {
+			return
+		}
+		sc := scVariant.ToIDispatch()
+		if sc == nil {
+			scVariant.Clear()
+			return
+		}
+		defer scVariant.Clear()
+		if file, idx, ok := parseIconLocation(dispatchString(sc, "IconLocation")); ok {
+			location, index = file, idx
+			return
+		}
+		location, index = strings.TrimSpace(strings.Trim(dispatchString(sc, "TargetPath"), `"`)), 0
+	})
+	return location, index
+}
+
+// parseIconLocation 解析 "C:\app\app.exe,3" 形态；只有序号没有文件时视为未设置。
+func parseIconLocation(value string) (string, int, bool) {
+	file, tail, found := strings.Cut(strings.TrimSpace(value), ",")
+	index := 0
+	if found {
+		parsed, err := strconv.Atoi(strings.TrimSpace(tail))
+		if err != nil {
+			return "", 0, false
+		}
+		index = parsed
+	}
+	file = strings.Trim(strings.TrimSpace(file), `"`)
+	return file, index, file != ""
 }
 
 // expandStartMenuRoots 返回开始菜单的两个 Program 目录（用户级 + 系统级）。

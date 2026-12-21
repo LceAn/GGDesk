@@ -1,7 +1,12 @@
+//go:build !bindings
+
 package main
 
 import (
 	"embed"
+	"net/http"
+	"os"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -25,23 +30,32 @@ func main() {
 	// Create an instance of the app structure
 	app := NewApp()
 
+	// 开发辅助：设置 GGDESK_ASSETS_DIR（指向 frontend/dist）时直接从磁盘读前端产物，
+	// 调样式只需重新打开程序，不必重新构建；不设置时与从前一样读内嵌资源。
+	assetServer := &assetserver.Options{Assets: assets}
+	if dir := strings.TrimSpace(os.Getenv("GGDESK_ASSETS_DIR")); dir != "" {
+		assetServer = &assetserver.Options{Handler: http.FileServer(http.Dir(dir))}
+	}
+
 	// Create application with options
 	err := wails.Run(&options.App{
-		Title:     "GGDesk",
-		Width:     1120,
-		Height:    760,
-		MinWidth:  760,
-		MinHeight: 560,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
-		},
+		Title:       "GGDesk",
+		Width:       1120,
+		Height:      760,
+		MinWidth:    760,
+		MinHeight:   560,
+		AssetServer: assetServer,
 		// 无边框 + 透明背景：由前端绘制自定义标题栏，Acrylic 提供系统级玻璃采样。
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		// 配合「开机自启」使用：自启时只在后台待命，热键唤出。
 		StartHidden: readStartMinimized(),
 		OnStartup:   app.startup,
-		OnShutdown:  app.shutdown,
+		// 页面导航完成后把键盘焦点交给 WebView2：Wails 自己的转发在首次启动时会落空。
+		OnDomReady: app.domReady,
+		// 窗口几何要趁窗口还在时保存，OnShutdown 在窗口销毁之后才调用。
+		OnBeforeClose: app.beforeClose,
+		OnShutdown:    app.shutdown,
 		// 拖 exe/lnk 进窗口即可入库；禁用 webview 默认行为防止拖入的文件被打开。
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop:     true,
@@ -62,4 +76,6 @@ func main() {
 	if err != nil {
 		println("Error:", err.Error())
 	}
+	// 清理（几何、热键、数据库）到这里已全部完成，直接结束进程。
+	terminateProcessNow()
 }

@@ -14,11 +14,6 @@ type AppRecord struct {
 	AppID string `json:"appId"`
 }
 
-// resolveShortcut 在非 Windows 平台不可用。
-func resolveShortcut(lnkPath string) (string, error) {
-	return "", errors.New("解析 .lnk 快捷方式仅在 Windows 上支持")
-}
-
 // resolveShortcutsBatch 在非 Windows 平台返回空结果。
 func resolveShortcutsBatch(lnkPaths []string) []string {
 	return make([]string, len(lnkPaths))
@@ -35,4 +30,14 @@ func expandStartMenuRoots() []string {
 		return []string{filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs")}
 	}
 	return nil
+}
+
+// shortcutIconSource 在非 Windows 平台无法解析 .lnk，返回空。
+func shortcutIconSource(_ string) (string, int) {
+	return "", 0
+}
+
+// appsFolderItemIDs 非 Windows 平台没有应用列表，known=false 表示无从校验。
+func appsFolderItemIDs() (map[string]bool, bool) {
+	return nil, false
 }
