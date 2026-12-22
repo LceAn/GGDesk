@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -365,6 +364,7 @@ func truncateRunes(text string, limit int) string {
 
 // aiProgramLabel 取送给模型的「程序」一栏：只要文件名，不要目录——
 // 完整路径里常有用户名，而且对分类几乎没有帮助。
+// 库里的路径是 Windows 写法（反斜杠分隔），所以不交给 filepath.Base：它在不把反斜杠当分隔符的平台上会原样返回整条路径。
 func aiProgramLabel(shortcut Shortcut) string {
 	target := strings.TrimSpace(shortcut.ExePath)
 	if target == "" {
@@ -373,7 +373,10 @@ func aiProgramLabel(shortcut Shortcut) string {
 	if target == "" {
 		return ""
 	}
-	return truncateRunes(filepath.Base(target), 80)
+	if cut := strings.LastIndexAny(target, `/\`); cut >= 0 {
+		target = target[cut+1:]
+	}
+	return truncateRunes(target, 80)
 }
 
 // aiClassifyMessages 拼出一次分类请求：系统消息交代规则和分类清单，用户消息是待分类的条目。

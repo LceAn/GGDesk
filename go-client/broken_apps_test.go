@@ -206,21 +206,26 @@ func TestCheckShortcutTarget(t *testing.T) {
 		shortcut Shortcut
 		ok       bool
 		reason   string
+		// windowsOnly：靠 Windows 自己展开 %变量%（App Paths 里的 REG_EXPAND_SZ），别的平台原样返回、不展开。
+		windowsOnly bool
 	}{
-		{"文件还在", Shortcut{ExePath: file}, true, "file"},
-		{"文件丢了", Shortcut{ExePath: file + ".missing"}, false, "missing"},
-		{"只有 lnk 路径", Shortcut{LnkPath: file}, true, "file"},
-		{"连路径都没有", Shortcut{}, false, "missing"},
-		{"文件夹条目", Shortcut{ExePath: dir, SourceType: "folder"}, true, "file"},
-		{"非文件夹条目却指向目录", Shortcut{ExePath: dir}, false, "missing"},
-		{"环境变量路径展开后存在", Shortcut{ExePath: `%GGDESK_TARGET_DIR%`, SourceType: "folder"}, true, "file"},
-		{"环境变量路径展开后仍不存在", Shortcut{ExePath: `%GGDESK_TARGET_DIR%\nope.exe`}, false, "missing"},
-		{"网页地址不校验", Shortcut{ExePath: "https://example.com/", SourceType: "url"}, true, "url"},
-		{"应用列表里的条目还在", Shortcut{ExePath: "Live.App", SourceType: "uwp"}, true, "app"},
-		{"应用列表里的入口没了", Shortcut{ExePath: "Gone.App", Args: `shell:AppsFolder\Gone.App`, SourceType: "uwp"}, false, "gone"},
-		{"应用列表条目其实是文件", Shortcut{ExePath: file, SourceType: "uwp"}, true, "file"},
+		{"文件还在", Shortcut{ExePath: file}, true, "file", false},
+		{"文件丢了", Shortcut{ExePath: file + ".missing"}, false, "missing", false},
+		{"只有 lnk 路径", Shortcut{LnkPath: file}, true, "file", false},
+		{"连路径都没有", Shortcut{}, false, "missing", false},
+		{"文件夹条目", Shortcut{ExePath: dir, SourceType: "folder"}, true, "file", false},
+		{"非文件夹条目却指向目录", Shortcut{ExePath: dir}, false, "missing", false},
+		{"环境变量路径展开后存在", Shortcut{ExePath: `%GGDESK_TARGET_DIR%`, SourceType: "folder"}, true, "file", true},
+		{"环境变量路径展开后仍不存在", Shortcut{ExePath: `%GGDESK_TARGET_DIR%\nope.exe`}, false, "missing", false},
+		{"网页地址不校验", Shortcut{ExePath: "https://example.com/", SourceType: "url"}, true, "url", false},
+		{"应用列表里的条目还在", Shortcut{ExePath: "Live.App", SourceType: "uwp"}, true, "app", false},
+		{"应用列表里的入口没了", Shortcut{ExePath: "Gone.App", Args: `shell:AppsFolder\Gone.App`, SourceType: "uwp"}, false, "gone", false},
+		{"应用列表条目其实是文件", Shortcut{ExePath: file, SourceType: "uwp"}, true, "file", false},
 	}
 	for _, tc := range cases {
+		if tc.windowsOnly && runtime.GOOS != "windows" {
+			continue
+		}
 		got := checkShortcutTarget(tc.shortcut)
 		if got.OK != tc.ok || got.Reason != tc.reason {
 			t.Errorf("%s: checkShortcutTarget = %+v, want ok=%v reason=%s", tc.name, got, tc.ok, tc.reason)

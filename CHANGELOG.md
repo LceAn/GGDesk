@@ -16,6 +16,7 @@
 
 - 挪桌面图标的消息参数发错（`LVM_SETITEMPOSITION` 收的是打包坐标，却传了结构指针），换成 `LVM_SETITEMPOSITION32` 并读回核对。
 - 读快捷方式应用标识的属性 key 抄错一位，导致用户自己固定的程序认不出。
+- 跨平台：判断「是不是文件路径」只认 Windows 写法；AI 分类在非 Windows 平台上会带上整条路径；前端锁文件与 `package.json` 不同步导致 `npm ci`（CI）失败。
 
 ### 文档与工程
 

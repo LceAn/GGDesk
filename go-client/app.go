@@ -1718,9 +1718,15 @@ func escapeLike(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
+// looksLikeFilesystemPath 报告这个目标像不像本机磁盘上的路径：Windows 上是盘符路径（C:\…、D:/…）和网络共享（\\…）；
+// 其它平台上是以 / 开头的绝对路径。网址、协议地址、应用列表的应用标识都不像。
 func looksLikeFilesystemPath(value string) bool {
 	value = strings.TrimSpace(value)
-	return strings.Contains(value, ":\\") || strings.Contains(value, ":/") || strings.HasPrefix(value, "\\\\")
+	if strings.Contains(value, ":\\") || strings.Contains(value, ":/") || strings.HasPrefix(value, "\\\\") {
+		return true
+	}
+	// Windows 上以 / 开头的是网址路径或者 shell:AppsFolder/… 这种写法，不算；别的平台上它就是路径。
+	return runtime.GOOS != "windows" && strings.HasPrefix(value, "/")
 }
 
 // isShellVirtualPath 判断 shell:AppsFolder\... 这类由资源管理器解析的虚拟路径。
