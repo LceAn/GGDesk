@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -98,6 +99,19 @@ var defaultSettings = map[string]string{
 	"ai_base_url":             "",
 	"ai_model":                "",
 	"ai_api_key":              "",
+	// desktop_fence_* 是桌面格子：开没开、每个格子最多几列、上次排好的格子记在第几列第几行（JSON）。
+	"desktop_fence_enabled": defaultFenceEnabled,
+	"desktop_fence_columns": defaultFenceColumns,
+	"desktop_fence_boxes":   defaultFenceBoxes,
+	// corner_* 是鼠标边角触发：开没开、在角上停多久算触发、四个角各自的动作。
+	"corner_enabled":  defaultCornerEnabled,
+	"corner_delay_ms": strconv.Itoa(defaultCornerDelayMs),
+	"corner_tl":       cornerActionNone.String(),
+	"corner_tr":       cornerActionNone.String(),
+	"corner_bl":       cornerActionNone.String(),
+	"corner_br":       cornerActionNone.String(),
+	// auto_update_* 是自动更新：启动后要不要在后台检查（auto_update_last_check 是上次检查的时间，由后端自己记）。
+	"auto_update_check": defaultUpdateCheck,
 }
 
 var defaultRules = map[string]string{
@@ -172,6 +186,27 @@ func (a *App) GetSettingsBundle() (SettingsBundle, error) {
 	}, nil
 }
 
+// isBackendOwnedSetting 报告一项设置是不是只由后端的功能自己读写：桌面格子（desktop_fence_*）、鼠标边角（corner_*）。
+// 它们由各自的功能在合适的时机写进配置；界面要改它们走各自的接口，不经过整个设置包。
+func isBackendOwnedSetting(key string) bool {
+	if strings.HasPrefix(key, "desktop_fence_") || strings.HasPrefix(key, "corner_") {
+		return true
+	}
+	return key == settingUpdateChecked
+}
+
+// preserveBackendOwnedSettings 把后端自管的几项换回磁盘上现存的值（stored）：界面保存整个设置包时，
+// 手里那份可能是旧的，不换回去的话改一次别的设置就会把它们冲回默认值。
+func preserveBackendOwnedSettings(settings, stored map[string]string) {
+	for key := range settings {
+		if isBackendOwnedSetting(key) {
+			if value, ok := stored[key]; ok {
+				settings[key] = value
+			}
+		}
+	}
+}
+
 func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 	// 整个保存过程都在锁里：中途要读一次改动之前的设置（判断热键是不是真的变了、回滚成什么）。
 	configMu.Lock()
@@ -188,6 +223,7 @@ func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 	if strings.TrimSpace(settings["ai_api_key"]) == "" {
 		settings["ai_api_key"] = stored[aiAPIKeyKey]
 	}
+	preserveBackendOwnedSettings(settings, stored)
 	hotkeyErr := a.applyHotkeySetting(settings, stored)
 
 	ini := map[string]map[string]string{

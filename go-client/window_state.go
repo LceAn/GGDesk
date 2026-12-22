@@ -283,6 +283,12 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.hotkey != nil {
 		a.hotkey.stop()
 	}
+	if a.fence != nil {
+		a.fence.shutdown()
+	}
+	if a.corners != nil {
+		a.corners.shutdown()
+	}
 	a.mu.Lock()
 	if a.db != nil {
 		_ = a.db.Close()

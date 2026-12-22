@@ -23,7 +23,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.6.0"
+const appVersion = "1.7.0"
 
 type App struct {
 	ctx    context.Context
@@ -46,6 +46,17 @@ type App struct {
 
 	// tray 是右下角的托盘图标：窗口收进托盘或隐藏到后台之后，靠它唤回和退出。
 	tray *trayService
+
+	// fence 是桌面格子：读、挪桌面的图标，把格子画在桌面上。
+	fence   *desktopFenceService
+	corners *hotCornerService
+
+	// justUpdated 为真表示这个进程是自动更新换好文件之后被重新启动的：启动完成后清掉旧程序，并告诉界面一声。
+	justUpdated bool
+
+	// 自动更新：刚检查到的新版本（记着省得再问一次），和下载好、校验过、等着装的那份。
+	updateRelease *githubRelease
+	staged        *stagedUpdate
 
 	// readSettings 是读设置包的另一条路，只给测试用（换成不碰真实 config.ini 的实现）；为空时走 GetSettingsBundle。
 	readSettings func() (SettingsBundle, error)
@@ -126,7 +137,7 @@ type ScanResult struct {
 }
 
 func NewApp() *App {
-	return &App{hotkey: &hotkeyService{}, tray: &trayService{}}
+	return &App{hotkey: &hotkeyService{}, tray: &trayService{}, fence: newDesktopFenceService(), corners: newHotCornerService()}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -150,7 +161,27 @@ func (a *App) startup(ctx context.Context) {
 		a.tray.summonPosition = a.popupPositionSetting
 		a.tray.start(ctx)
 	}
+	if a.fence != nil {
+		a.fence.saveSetting = a.saveSettingValue
+		a.fence.progress = a.emitFenceProgress
+		a.fence.start()
+	}
+	if a.corners != nil {
+		a.corners.run = a.runCornerAction
+		a.corners.start(a.GetHotCornerSettings())
+	}
 	a.applyWindowTheme()
+	// 自动更新：后台隔一阵子看一眼有没有新版本；刚更新完的话，清理旧程序、告诉界面一声。
+	go a.updateCheckLoop()
+	if a.justUpdated {
+		go removeReplacedExecutableLater()
+		if from, ok := takeInstalledMark(); ok {
+			go func() {
+				time.Sleep(4 * time.Second)
+				emitUpdateEvent(a.ctx, updateInstalledEvent, map[string]string{"from": from, "to": appVersion})
+			}()
+		}
+	}
 	a.applyAlwaysOnTop()
 	a.restoreWindowGeometry()
 	warmIconSources()

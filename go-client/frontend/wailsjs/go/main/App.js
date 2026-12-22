@@ -58,6 +58,10 @@ export function CancelScan() {
   return window['go']['main']['App']['CancelScan']();
 }
 
+export function CheckForUpdate() {
+  return window['go']['main']['App']['CheckForUpdate']();
+}
+
 export function CheckShortcutTarget(arg1) {
   return window['go']['main']['App']['CheckShortcutTarget'](arg1);
 }
@@ -76,6 +80,10 @@ export function DeleteCategory(arg1) {
 
 export function DeleteShortcut(arg1) {
   return window['go']['main']['App']['DeleteShortcut'](arg1);
+}
+
+export function DownloadUpdate() {
+  return window['go']['main']['App']['DownloadUpdate']();
 }
 
 export function ExportData() {
@@ -110,6 +118,14 @@ export function GetDataStats() {
   return window['go']['main']['App']['GetDataStats']();
 }
 
+export function GetDesktopFenceState() {
+  return window['go']['main']['App']['GetDesktopFenceState']();
+}
+
+export function GetHotCornerSettings() {
+  return window['go']['main']['App']['GetHotCornerSettings']();
+}
+
 export function GetIconBase64(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['GetIconBase64'](arg1, arg2, arg3, arg4);
 }
@@ -126,6 +142,14 @@ export function GetShortcutTarget(arg1) {
   return window['go']['main']['App']['GetShortcutTarget'](arg1);
 }
 
+export function GetTaskbarPinState(arg1) {
+  return window['go']['main']['App']['GetTaskbarPinState'](arg1);
+}
+
+export function GetUpdateState() {
+  return window['go']['main']['App']['GetUpdateState']();
+}
+
 export function HotkeysPaused() {
   return window['go']['main']['App']['HotkeysPaused']();
 }
@@ -136,6 +160,10 @@ export function ImportData() {
 
 export function ImportDroppedFiles(arg1) {
   return window['go']['main']['App']['ImportDroppedFiles'](arg1);
+}
+
+export function InstallUpdate() {
+  return window['go']['main']['App']['InstallUpdate']();
 }
 
 export function LaunchCategory(arg1) {
@@ -202,6 +230,14 @@ export function OpenURL(arg1) {
   return window['go']['main']['App']['OpenURL'](arg1);
 }
 
+export function OpenUpdatePage(arg1) {
+  return window['go']['main']['App']['OpenUpdatePage'](arg1);
+}
+
+export function OrganizeDesktopIcons() {
+  return window['go']['main']['App']['OrganizeDesktopIcons']();
+}
+
 export function PauseHotkeys(arg1) {
   return window['go']['main']['App']['PauseHotkeys'](arg1);
 }
@@ -250,6 +286,10 @@ export function RestoreBackup(arg1) {
   return window['go']['main']['App']['RestoreBackup'](arg1);
 }
 
+export function RestoreDesktopIconLayout() {
+  return window['go']['main']['App']['RestoreDesktopIconLayout']();
+}
+
 export function RevealPath(arg1) {
   return window['go']['main']['App']['RevealPath'](arg1);
 }
@@ -260,6 +300,10 @@ export function RunCommand(arg1) {
 
 export function SaveAISettings(arg1) {
   return window['go']['main']['App']['SaveAISettings'](arg1);
+}
+
+export function SaveHotCornerSettings(arg1) {
+  return window['go']['main']['App']['SaveHotCornerSettings'](arg1);
 }
 
 export function SaveOutputPath(arg1) {
@@ -286,6 +330,14 @@ export function SetAutoStart(arg1) {
   return window['go']['main']['App']['SetAutoStart'](arg1);
 }
 
+export function SetDesktopFenceColumns(arg1) {
+  return window['go']['main']['App']['SetDesktopFenceColumns'](arg1);
+}
+
+export function SetDesktopFenceEnabled(arg1) {
+  return window['go']['main']['App']['SetDesktopFenceEnabled'](arg1);
+}
+
 export function SetHotkeysPaused(arg1) {
   return window['go']['main']['App']['SetHotkeysPaused'](arg1);
 }
@@ -296,6 +348,10 @@ export function SetShortcutHotkey(arg1, arg2) {
 
 export function SetShortcutPinned(arg1, arg2) {
   return window['go']['main']['App']['SetShortcutPinned'](arg1, arg2);
+}
+
+export function SetTaskbarPinned(arg1, arg2) {
+  return window['go']['main']['App']['SetTaskbarPinned'](arg1, arg2);
 }
 
 export function SetWindowTheme(arg1) {

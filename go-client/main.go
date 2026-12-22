@@ -18,6 +18,14 @@ import (
 var assets embed.FS
 
 func main() {
+	// 自动更新带出来的两种特殊启动，要在单实例检查之前认出来。
+	// 新版本当「安装器」时（--ggdesk-install）：换好文件、启动新版本，然后这个进程就结束。
+	if len(os.Args) == 4 && os.Args[1] == updateInstallFlag {
+		os.Exit(runUpdateInstaller(os.Args[2], os.Args[3]))
+	}
+	// 换好文件之后被启动的新版本（--ggdesk-cleanup）：照常运行，启动完成后清掉旧程序。
+	justUpdated := len(os.Args) == 2 && os.Args[1] == updateCleanupFlag
+
 	// 单实例：已经有一个窗口在跑时，把它叫到前台然后退出，
 	// 避免出现两个窗口抢同一个全局热键。
 	if !ensureSingleInstance() {
@@ -26,9 +34,12 @@ func main() {
 
 	// 生产环境没有控制台，日志双写到 data/logs 便于排障。
 	setupFileLogging()
+	// 上次没装完的半成品。
+	removeStaleUpdateFiles()
 
 	// Create an instance of the app structure
 	app := NewApp()
+	app.justUpdated = justUpdated
 
 	// 开发辅助：设置 GGDESK_ASSETS_DIR（指向 frontend/dist）时直接从磁盘读前端产物，
 	// 调样式只需重新打开程序，不必重新构建；不设置时与从前一样读内嵌资源。

@@ -266,6 +266,98 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class DesktopFenceReport {
+	    moved: number;
+	    boxes: number;
+	    counts: Record<string, number>;
+	    columns: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopFenceReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.moved = source["moved"];
+	        this.boxes = source["boxes"];
+	        this.counts = source["counts"];
+	        this.columns = source["columns"];
+	    }
+	}
+	export class FenceBox {
+	    kind: string;
+	    title: string;
+	    x: number;
+	    y: number;
+	    w: number;
+	    h: number;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FenceBox(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.w = source["w"];
+	        this.h = source["h"];
+	        this.count = source["count"];
+	    }
+	}
+	export class DesktopFenceState {
+	    supported: boolean;
+	    enabled: boolean;
+	    columns: number;
+	    iconCount: number;
+	    autoArrange: boolean;
+	    kinds: Record<string, number>;
+	    boxes: FenceBox[];
+	    hasLayout: boolean;
+	    hasBackup: boolean;
+	    backupAt: string;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopFenceState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.enabled = source["enabled"];
+	        this.columns = source["columns"];
+	        this.iconCount = source["iconCount"];
+	        this.autoArrange = source["autoArrange"];
+	        this.kinds = source["kinds"];
+	        this.boxes = this.convertValues(source["boxes"], FenceBox);
+	        this.hasLayout = source["hasLayout"];
+	        this.hasBackup = source["hasBackup"];
+	        this.backupAt = source["backupAt"];
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	
 	export class ExportReport {
@@ -286,6 +378,7 @@ export namespace main {
 	        this.cancelled = source["cancelled"];
 	    }
 	}
+	
 	export class FileHit {
 	    name: string;
 	    path: string;
@@ -354,6 +447,22 @@ export namespace main {
 	        this.created = source["created"];
 	        this.added = source["added"];
 	        this.failures = source["failures"];
+	    }
+	}
+	export class HotCornerSettings {
+	    enabled: boolean;
+	    delayMs: number;
+	    actions: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new HotCornerSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.delayMs = source["delayMs"];
+	        this.actions = source["actions"];
 	    }
 	}
 	export class ImportReport {
@@ -599,6 +708,68 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ok = source["ok"];
 	        this.reason = source["reason"];
+	    }
+	}
+	export class TaskbarPinState {
+	    supported: boolean;
+	    pinned: boolean;
+	    canPin: boolean;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TaskbarPinState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.pinned = source["pinned"];
+	        this.canPin = source["canPin"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class UpdateInfo {
+	    current: string;
+	    latest: string;
+	    hasUpdate: boolean;
+	    notes: string;
+	    title: string;
+	    pageUrl: string;
+	    publishedAt: string;
+	    assetSize: number;
+	    checkedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.latest = source["latest"];
+	        this.hasUpdate = source["hasUpdate"];
+	        this.notes = source["notes"];
+	        this.title = source["title"];
+	        this.pageUrl = source["pageUrl"];
+	        this.publishedAt = source["publishedAt"];
+	        this.assetSize = source["assetSize"];
+	        this.checkedAt = source["checkedAt"];
+	    }
+	}
+	export class UpdateState {
+	    current: string;
+	    staged: boolean;
+	    autoCheck: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.staged = source["staged"];
+	        this.autoCheck = source["autoCheck"];
 	    }
 	}
 	export class WebSearch {

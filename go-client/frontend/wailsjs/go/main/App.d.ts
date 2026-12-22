@@ -30,6 +30,8 @@ export function BatchMoveShortcuts(arg1:Array<number>,arg2:string):Promise<numbe
 
 export function CancelScan():Promise<void>;
 
+export function CheckForUpdate():Promise<main.UpdateInfo>;
+
 export function CheckShortcutTarget(arg1:number):Promise<main.TargetCheck>;
 
 export function CleanOldBackups(arg1:number):Promise<number>;
@@ -39,6 +41,8 @@ export function CreateCategory(arg1:string):Promise<string>;
 export function DeleteCategory(arg1:string):Promise<void>;
 
 export function DeleteShortcut(arg1:number):Promise<void>;
+
+export function DownloadUpdate():Promise<main.UpdateInfo>;
 
 export function ExportData():Promise<main.ExportReport>;
 
@@ -56,6 +60,10 @@ export function GetCategoryCounts():Promise<Record<string, number>>;
 
 export function GetDataStats():Promise<main.DataStats>;
 
+export function GetDesktopFenceState():Promise<main.DesktopFenceState>;
+
+export function GetHotCornerSettings():Promise<main.HotCornerSettings>;
+
 export function GetIconBase64(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
 
 export function GetOverview():Promise<main.Overview>;
@@ -64,11 +72,17 @@ export function GetSettingsBundle():Promise<main.SettingsBundle>;
 
 export function GetShortcutTarget(arg1:number):Promise<string>;
 
+export function GetTaskbarPinState(arg1:number):Promise<main.TaskbarPinState>;
+
+export function GetUpdateState():Promise<main.UpdateState>;
+
 export function HotkeysPaused():Promise<boolean>;
 
 export function ImportData():Promise<main.ImportReport>;
 
 export function ImportDroppedFiles(arg1:Array<string>):Promise<main.ImportReport>;
+
+export function InstallUpdate():Promise<void>;
 
 export function LaunchCategory(arg1:string):Promise<main.CategoryLaunchReport>;
 
@@ -102,6 +116,10 @@ export function OpenPath(arg1:string):Promise<void>;
 
 export function OpenURL(arg1:string):Promise<void>;
 
+export function OpenUpdatePage(arg1:string):Promise<void>;
+
+export function OrganizeDesktopIcons():Promise<main.DesktopFenceReport>;
+
 export function PauseHotkeys(arg1:boolean):Promise<void>;
 
 export function PickDirectory(arg1:string):Promise<string>;
@@ -126,11 +144,15 @@ export function ResolveOutputPath(arg1:string):Promise<string>;
 
 export function RestoreBackup(arg1:string):Promise<void>;
 
+export function RestoreDesktopIconLayout():Promise<number>;
+
 export function RevealPath(arg1:string):Promise<void>;
 
 export function RunCommand(arg1:string):Promise<void>;
 
 export function SaveAISettings(arg1:main.AISettings):Promise<main.AISettings>;
+
+export function SaveHotCornerSettings(arg1:main.HotCornerSettings):Promise<void>;
 
 export function SaveOutputPath(arg1:string):Promise<void>;
 
@@ -144,11 +166,17 @@ export function SetAlwaysOnTop(arg1:boolean):Promise<void>;
 
 export function SetAutoStart(arg1:boolean):Promise<void>;
 
+export function SetDesktopFenceColumns(arg1:number):Promise<void>;
+
+export function SetDesktopFenceEnabled(arg1:boolean):Promise<void>;
+
 export function SetHotkeysPaused(arg1:boolean):Promise<void>;
 
 export function SetShortcutHotkey(arg1:number,arg2:string):Promise<void>;
 
 export function SetShortcutPinned(arg1:number,arg2:boolean):Promise<void>;
+
+export function SetTaskbarPinned(arg1:number,arg2:boolean):Promise<main.TaskbarPinState>;
 
 export function SetWindowTheme(arg1:string):Promise<void>;
 

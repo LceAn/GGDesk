@@ -425,6 +425,16 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 /* 设置页里的开关：文字在左、开关在右，和规则卡片保持同一套控件。 */
 .setting-toggle { flex-direction: row-reverse !important; justify-content: space-between; gap: 14px; padding: 2px 0; }
 .setting-toggle span { color: var(--text); font-size: 13px; }
+.fence-stack { margin-bottom: 16px; }
+.fence-stack select { max-width: 220px; }
+/* 鼠标边角：四个角各一个下拉，排成 2×2。 */
+.corner-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; margin-bottom: 18px; }
+/* 关于页的更新：发布说明、出错的结果、自动检查的开关。 */
+.update-notes { margin: 0 0 16px; }
+.update-notes summary { color: var(--accent-strong); font-size: 12px; cursor: pointer; }
+.update-notes pre { max-height: 220px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--glass-edge); border-radius: var(--radius-sm); background-color: var(--surface-soft); color: var(--text-muted); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.update-error { color: var(--danger); }
+.update-toggle { margin-left: auto; }
 .rule-card { padding: 16px; }
 .rule-card .panel-heading { margin-bottom: 12px; }
 .rule-card:last-child:nth-child(odd) { position: relative; grid-column: 1 / -1; padding-right: 200px; }

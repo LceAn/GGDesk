@@ -52,6 +52,14 @@ import {
   Tag,
   Trash2,
   X,
+  // v1.7.0：桌面格子 / 鼠标边角 / 自动更新用到的图标。
+  Grid3x3,
+  MousePointer2,
+  RotateCcw,
+  CloudDownload,
+  CornerUpLeft,
+  ExternalLink,
+  PanelBottom,
   createIcons,
 } from "lucide";
 import { ClipboardSetText, EventsOn, OnFileDrop, WindowHide, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
@@ -68,12 +76,15 @@ import {
   BatchMoveShortcuts,
   CancelScan,
   CheckShortcutTarget,
+  CheckForUpdate,
   CleanOldBackups,
   CreateCategory,
   DeleteCategory,
   DeleteShortcut,
   ExportData,
   GenerateShortcutsFromScan,
+  GetUpdateState,
+  InstallUpdate,
   AddManualShortcut,
   AddSystemCommands,
   AddWebSearch,
@@ -82,10 +93,13 @@ import {
   GetBrokenShortcuts,
   GetCategories,
   GetCategoryCounts,
+  GetDesktopFenceState,
+  GetHotCornerSettings,
   GetIconBase64,
   GetOverview,
   GetSettingsBundle,
   GetShortcutTarget,
+  GetTaskbarPinState,
   ImportData,
   ImportDroppedFiles,
   LaunchCategory,
@@ -97,6 +111,7 @@ import {
   ListOpenWindows,
   LogFrontend,
   MoveCategory,
+  OrganizeDesktopIcons,
   OpenBackupsDir,
   OpenFileLocation,
   OpenConfigDir,
@@ -115,16 +130,21 @@ import {
   ResolveOutputPath,
   ReorderShortcuts,
   RestoreBackup,
+  RestoreDesktopIconLayout,
   SaveAISettings,
+  SaveHotCornerSettings,
   SaveOutputPath,
   SaveSettingsBundle,
   ScanPrograms,
   SetAlwaysOnTop,
+  SetDesktopFenceColumns,
+  SetDesktopFenceEnabled,
   SetAutoStart,
   SetWindowTheme,
   UndoDeleteShortcut,
   SetShortcutHotkey,
   SetShortcutPinned,
+  SetTaskbarPinned,
   SystemCommands,
   TargetExists,
   TestAISettings,
@@ -133,6 +153,8 @@ import {
   UpdateShortcutName,
   UpdateShortcutTarget,
   OpenOutputDir,
+  OpenUpdatePage,
+  DownloadUpdate,
   PickOutputFolder,
   PickShortcutFile,
   RevealPath,
@@ -193,6 +215,13 @@ const ACTION_ICONS = {
   FolderSearch,
   SearchX,
   AppWindow,
+  Grid3x3,
+  MousePointer2,
+  RotateCcw,
+  CloudDownload,
+  CornerUpLeft,
+  ExternalLink,
+  PanelBottom,
 };
 
 const SETTINGS_VIEWS = [
@@ -201,6 +230,7 @@ const SETTINGS_VIEWS = [
   ["output", "生成路径", "file-output"],
   ["dedup", "清理去重", "copy-check"],
   ["rules", "扫描规则", "sliders-horizontal"],
+  ["desktop", "桌面与鼠标", "monitor"],
   ["ai", "AI 模型", "bot"],
   ["data", "数据管理", "database"],
   ["about", "关于", "info"],
@@ -230,6 +260,12 @@ const state = {
   error: "",
   activeIndex: -1,
   loading: false,
+  // 「桌面与鼠标」页：桌面格子的现状（后端 GetDesktopFenceState），和整理 / 恢复过程中的进度。
+  fence: null,
+  fenceBusy: null,
+  corner: null,
+  // 「关于」页的更新：status 是 idle / checking / available / current / staged / downloading / installing / error。
+  update: { status: "idle", info: null, progress: null, message: "", current: "", staged: false, autoCheck: true, checkedOnce: false },
   scanProgress: null,
   scanStopping: false,
   iconCache: {},
@@ -561,6 +597,32 @@ function renderShell() {
       // 热键唤出窗口：聚焦搜索框并刷新「最近使用」。
       EventsOn("window:shown", handleWindowShown);
       EventsOn("ai:classify-progress", handleAIClassifyProgress);
+      // 整理 / 恢复桌面图标时后端推来的进度。
+      EventsOn("fence:progress", handleFenceProgress);
+      // 后台自动检查发现了新版本：提示一声，给个去更新的按钮；不会自己下载。
+      EventsOn("update:found", (info) => {
+        if (!info || !info.hasUpdate) return;
+        state.update = { ...state.update, status: "available", info, current: info.current || state.update.current };
+        showToast(`发现新版本 v${info.latest}`, "success", {
+          label: "去更新",
+          run: () => setView("about").catch((error) => showToast(readableError(error), "error")),
+        });
+      });
+      // 下载 / 安装的进度，一步一个事件。
+      EventsOn("update:progress", (progress) => {
+        if (!progress || typeof progress !== "object") return;
+        handleUpdateProgress(progress);
+      });
+      // 刚被自动更新换过文件、重新启动了：告诉用户一声。
+      EventsOn("update:installed", (notice) => {
+        if (!notice || !notice.to) return;
+        state.update = { ...state.update, status: "installed", installedFrom: notice.from || "" };
+        showToast(`已更新到 v${notice.to}`);
+      });
+      // 鼠标边角触发了：窗口在前台时给个提示，告诉用户刚才是哪个角做了什么。
+      EventsOn("corner:triggered", (notice) => {
+        if (notice && typeof notice === "object" && notice.corner) showToast(`${notice.corner}：${notice.action}`, "info");
+      });
         // 某条快捷方式自己的热键按下了却没启动成（目标已丢失等）：后端已把窗口叫到前台，这里补一句原因。
         EventsOn("shortcut:launch-failed", handleHotkeyLaunchError);
         // 托盘菜单的「设置」：叫出窗口之后直接进设置页。
@@ -816,6 +878,7 @@ function settingsContent() {
   if (state.view === "rules") return rulesView();
   if (state.view === "ai") return aiView();
   if (state.view === "data") return dataView();
+  if (state.view === "desktop") return desktopView();
   if (state.view === "about") return aboutView();
   return shortcutSettingsView();
 }
@@ -1801,6 +1864,236 @@ function backupSection() {
   `;
 }
 
+// ---------- 桌面与鼠标（v1.7.0） ----------
+// 桌面格子的种类和标题，和后端的 fenceKinds 一致。
+const FENCE_KINDS = { shortcut: "快捷方式", folder: "文件夹", file: "文件", system: "系统" };
+
+function desktopView() {
+  return `
+    ${header("桌面与鼠标", "把桌面图标归进格子；鼠标一甩到屏幕角上就触发一个动作。")}
+    ${fencePanel()}
+    ${cornerPanel()}
+  `;
+}
+
+function fencePanel() {
+  const fence = state.fence;
+  const busy = state.fenceBusy;
+  const kinds = fence?.kinds || {};
+  const kindsText = Object.keys(FENCE_KINDS).filter((kind) => kinds[kind]).map((kind) => `${FENCE_KINDS[kind]} ${kinds[kind]} 个`).join("，");
+  const boxes = fence?.boxes || [];
+  const boxesText = boxes.map((box) => `${box.title} ${box.count} 个`).join("，");
+  // 开着「自动排列图标」时系统管着图标的位置，整理不了；正在整理 / 恢复时也不许再点。
+  const canOrganize = Boolean(fence?.supported) && !fence.error && fence.iconCount > 0 && !fence.autoArrange && !busy;
+  let status;
+  if (!fence) {
+    status = "正在读取桌面…";
+  } else if (!fence.supported || fence.error) {
+    status = fence.error || "这个系统上没有桌面格子。";
+  } else if (!fence.iconCount) {
+    status = "桌面上没有图标。";
+  } else {
+    status = `桌面上有 ${fence.iconCount} 个图标：${kindsText}。`;
+  }
+  const columns = fence?.columns || 5;
+  const columnOptions = Array.from({ length: 9 }, (_, index) => index + 2);
+  return `
+    <section class="panel data-panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="grid-3x3"></i></span><div><h2>桌面格子</h2><p>把桌面图标按类型归进带标题的格子，图标再多也一目了然。</p></div>
+        <button class="ghost compact" id="fenceRefresh" title="重新读一遍桌面上的图标" ${busy ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+      </div>
+      <p class="field-hint" id="fenceStatus">${esc(status)}</p>
+      ${fence?.supported && fence.autoArrange ? `<p class="field-hint">桌面开着「自动排列图标」，图标的位置由系统决定，整理不了。在桌面空白处右键 → 查看，取消勾选「自动排列图标」再来。</p>` : ""}
+      <div class="stack fence-stack">
+        <label class="checkline rule-toggle setting-toggle" title="在桌面上画出格子；还没有整理过时，先整理一次">
+          <input id="settingFenceEnabled" type="checkbox" ${fence?.enabled ? "checked" : ""} ${busy || !fence?.supported ? "disabled" : ""}> <span>在桌面上显示格子</span>
+        </label>
+        <label title="每个格子最多排几列图标，排满了往下排；屏幕放不下时格子会自动加宽">
+          每个格子最多几列
+          <select id="settingFenceColumns" ${busy ? "disabled" : ""}>
+            ${columnOptions.map((option) => `<option value="${option}" ${option === columns ? "selected" : ""}>${option} 列</option>`).join("")}
+          </select>
+          <small class="field-hint">下次整理时生效。</small>
+        </label>
+      </div>
+      <dl>
+        <dt>桌面图标</dt><dd class="data-strong">${fence?.iconCount ? `${fence.iconCount} 个` : "—"}</dd>
+        <dt>格子</dt><dd class="data-strong">${boxes.length ? `${boxes.length} 个：${esc(boxesText)}` : "还没有整理过"}</dd>
+        <dt>整理前的位置</dt><dd class="data-strong">${fence?.hasBackup ? `记于 ${esc(fence.backupAt || "")}，随时可以恢复` : "还没有备份"}</dd>
+      </dl>
+      ${busy ? `<div class="scan-progress${busy.total && busy.done >= busy.total ? " is-done" : ""}" id="fenceProgress"><span class="scan-progress-text" id="fenceProgressText">${esc(fenceProgressLabel(busy))}</span></div>` : ""}
+      <div class="button-row">
+        <button class="primary" id="fenceOrganize" ${canOrganize ? "" : "disabled"}><i data-lucide="grid-3x3"></i><span>整理桌面图标</span></button>
+        <button class="ghost" id="fenceRestore" title="把图标放回上一次整理之前的位置，格子随之撤掉" ${fence?.hasBackup && !busy ? "" : "disabled"}><i data-lucide="rotate-ccw"></i><span>恢复整理前的位置</span></button>
+      </div>
+      <p class="field-hint">整理会挪动桌面上的图标：同类的归进一个格子，从左上角起排。整理前的位置先记下来，随时可以恢复；之后手动拖动图标，格子里的数量会自己更新。</p>
+    </section>
+  `;
+}
+
+async function loadFenceState() {
+  try {
+    state.fence = await GetDesktopFenceState();
+  } catch (error) {
+    state.fence = { supported: false, enabled: false, columns: 5, iconCount: 0, kinds: {}, boxes: [], error: readableError(error) };
+  }
+}
+
+function fenceProgressLabel(busy) {
+  const what = busy.stage === "restore" ? "正在把图标放回原位" : "正在整理桌面图标";
+  return busy.total ? `${what}：${Math.min(busy.done, busy.total)} / ${busy.total}` : `${what}…`;
+}
+
+// 进度事件来得勤（一步一个），只改那一行字，不重画整页。
+function handleFenceProgress(progress) {
+  if (!progress || typeof progress !== "object") return;
+  state.fenceBusy = { stage: progress.stage, done: Number(progress.done) || 0, total: Number(progress.total) || 0 };
+  if (!document.querySelector("#fenceProgressText")) return;
+  updateFenceProgress();
+}
+
+function updateFenceProgress() {
+  const label = document.querySelector("#fenceProgressText");
+  if (!label || !state.fenceBusy) return;
+  label.textContent = fenceProgressLabel(state.fenceBusy);
+  document.querySelector("#fenceProgress")?.classList.toggle("is-done", Boolean(state.fenceBusy.total && state.fenceBusy.done >= state.fenceBusy.total));
+}
+
+// 整理真的会挪桌面上的图标：先把会怎么挪说清楚，用户点了「开始整理」才动。
+async function organizeDesktopIconsAction() {
+  const fence = state.fence;
+  if (!fence || state.fenceBusy) return;
+  const kinds = fence.kinds || {};
+  const kindsText = Object.keys(FENCE_KINDS).filter((kind) => kinds[kind]).map((kind) => `${FENCE_KINDS[kind]} ${kinds[kind]} 个`).join("，");
+  const confirmed = await openShortcutDialog({
+    title: "整理桌面图标？",
+    message: `会把桌面上的 ${fence.iconCount} 个图标按类型归进格子：${kindsText}。整理前的位置会先记下来，随时可以恢复。`,
+    confirmLabel: "开始整理",
+    icon: "grid-3x3",
+  });
+  if (!confirmed) return;
+  state.fenceBusy = { stage: "organize", done: 0, total: 0 };
+  render();
+  try {
+    const report = await OrganizeDesktopIcons();
+    showToast(`已把 ${report.moved} 个图标归进 ${report.boxes} 个格子`);
+  } catch (error) {
+    showToast(readableError(error), "error");
+  } finally {
+    state.fenceBusy = null;
+    await loadFenceState();
+    render();
+  }
+}
+
+async function restoreDesktopIconsAction() {
+  if (!state.fence || state.fenceBusy) return;
+  state.fenceBusy = { stage: "restore", done: 0, total: 0 };
+  render();
+  try {
+    const count = await RestoreDesktopIconLayout();
+    showToast(count ? `已把 ${count} 个图标放回整理前的位置` : "图标已经在整理前的位置上了");
+  } catch (error) {
+    showToast(readableError(error), "error");
+  } finally {
+    state.fenceBusy = null;
+    await loadFenceState();
+    render();
+  }
+}
+
+// 鼠标边角：四个角和能选的动作，和后端的 hotCorners / cornerActions 一致。
+const HOT_CORNERS = [["tl", "左上角"], ["tr", "右上角"], ["bl", "左下角"], ["br", "右下角"]];
+const CORNER_ACTIONS = [["none", "不做任何事"], ["summon", "唤出 GGDesk"], ["toggle", "显示 / 隐藏 GGDesk"], ["settings", "打开设置"], ["desktop", "显示 / 还原桌面"], ["lock", "锁定电脑"]];
+const CORNER_DELAYS = [100, 200, 300, 500, 800, 1200];
+
+function cornerActionName(action) {
+  return CORNER_ACTIONS.find(([id]) => id === action)?.[1] || action;
+}
+
+// 「桌面与鼠标」页的鼠标边角一块。改哪一项都马上存、马上生效。
+function cornerPanel() {
+  const corner = state.corner || { enabled: false, delayMs: 300, actions: {} };
+  const armed = HOT_CORNERS.filter(([id]) => corner.actions[id] && corner.actions[id] !== "none").length;
+  // 存下来的停留时长不在候选项里时（老配置、手改的配置文件）也把它列进去，别让下拉显示成一个错的值。
+  const delays = [...new Set([corner.delayMs, ...CORNER_DELAYS].filter((ms) => Number.isFinite(ms) && ms >= 0))].sort((a, b) => a - b);
+  return `
+    <section class="panel data-panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="mouse-pointer-2"></i></span><div><h2>鼠标边角</h2><p>鼠标停到屏幕的角上满一小会儿，就触发一件事。</p></div></div>
+      ${corner.enabled && !armed ? `<p class="field-hint">已经打开，但四个角都还是「不做任何事」：给一个角挑个动作它才会生效。</p>` : ""}
+      <div class="stack fence-stack">
+        <label class="checkline rule-toggle setting-toggle" title="关着的时候完全不看鼠标在哪儿">
+          <input id="settingCornerEnabled" type="checkbox" ${corner.enabled ? "checked" : ""}> <span>启用鼠标边角触发</span>
+        </label>
+        <label title="鼠标在角里连续停够这么久才算触发；路过、甩过去都不算">
+          在角上停留多久才算触发
+          <select id="settingCornerDelay">
+            ${delays.map((ms) => `<option value="${ms}" ${ms === corner.delayMs ? "selected" : ""}>${ms} 毫秒</option>`).join("")}
+          </select>
+          <small class="field-hint">手快的人用 100～200 毫秒，容易误触就用 500 以上。</small>
+        </label>
+      </div>
+      <div class="corner-grid">
+        ${HOT_CORNERS.map(([id, title]) => `
+          <label title="鼠标停到屏幕${title}上时做什么">
+            ${title}
+            <select id="settingCorner_${id}" data-corner="${id}">
+              ${CORNER_ACTIONS.map(([action, name]) => `<option value="${action}" ${corner.actions[id] === action ? "selected" : ""}>${name}</option>`).join("")}
+            </select>
+          </label>
+        `).join("")}
+      </div>
+      <dl>
+        <dt>怎么才算</dt><dd>鼠标离屏幕的角横向、纵向都不超过几个像素，并且连续停够上面的时长。触发一次之后，要离开那个角再回来才会再触发；按着鼠标拖东西经过角上不算。</dd>
+        <dt>多显示器</dt><dd>只有整个桌面最外面的四个角有效，夹在两块屏幕中间的角不会触发。</dd>
+      </dl>
+    </section>
+  `;
+}
+
+async function loadCornerSettings() {
+  try {
+    state.corner = await GetHotCornerSettings();
+  } catch (error) {
+    state.corner = { enabled: false, delayMs: 300, actions: {}, error: readableError(error) };
+  }
+}
+
+// 表单上任何一项改了都整个存一次：开关、停留时长、四个角的动作是一起生效的。target 是刚改的那一项，用来拼提示。
+async function saveCornerSettingsFromForm(target) {
+  const actions = {};
+  document.querySelectorAll("[data-corner]").forEach((select) => {
+    actions[select.dataset.corner] = select.value;
+  });
+  const settings = {
+    enabled: document.querySelector("#settingCornerEnabled")?.checked ?? Boolean(state.corner?.enabled),
+    delayMs: Number(document.querySelector("#settingCornerDelay")?.value ?? state.corner?.delayMs ?? 300),
+    actions,
+  };
+  let message = "鼠标边角设置已保存";
+  if (target.id === "settingCornerEnabled") {
+    message = settings.enabled
+      ? (HOT_CORNERS.some(([id]) => actions[id] && actions[id] !== "none") ? "鼠标边角触发已开启" : "已开启：再给一个角挑个动作它才会生效")
+      : "鼠标边角触发已关闭";
+  } else if (target.id === "settingCornerDelay") {
+    message = `在角上停留 ${settings.delayMs} 毫秒才算触发`;
+  } else if (target.dataset.corner !== undefined) {
+    const title = HOT_CORNERS.find(([id]) => id === target.dataset.corner)?.[1] || "";
+    message = actions[target.dataset.corner] === "none" ? `${title}：不做任何事` : `${title}：${cornerActionName(actions[target.dataset.corner])}`;
+  }
+  try {
+    await SaveHotCornerSettings(settings);
+    state.corner = await GetHotCornerSettings();
+    showToast(message);
+    // 开关变了才重画（上面的提示要跟着变）；改下拉不重画，焦点留在原处。
+    if (target.id === "settingCornerEnabled") render();
+  } catch (error) {
+    showToast(readableError(error), "error");
+    await loadCornerSettings();
+    render();
+  }
+}
+
 function aboutView() {
   const total = state.overview?.total ?? 0;
   return `
@@ -1824,7 +2117,167 @@ function aboutView() {
         <button class="ghost" id="quitApp"><i data-lucide="power"></i><span>退出程序</span></button>
       </div>
     </section>
+    ${updatePanel()}
+    ${aboutViewOpened()}
   `;
+}
+
+// ---------- 更新（v1.7.0） ----------
+
+function updateBusy() {
+  return ["checking", "downloading", "installing"].includes(state.update.status);
+}
+
+function updateVersion() {
+  return state.update.current || state.update.info?.current || state.overview?.version || "";
+}
+
+function updateResultText() {
+  const update = state.update;
+  const info = update.info;
+  switch (update.status) {
+    case "idle": return "还没有检查过。";
+    case "checking": return "正在检查…";
+    case "current": return `已经是最新版本（v${info?.latest || updateVersion()}）。`;
+    case "available": return `有新版本 v${info?.latest || ""}${info?.assetSize ? ` · 约 ${formatSize(info.assetSize)}` : ""}。`;
+    case "staged": return `新版本${info?.latest ? ` v${info.latest}` : ""}已经下载好、校验通过，可以安装。`;
+    case "downloading": return update.message || "正在下载…";
+    case "installing": return "正在换上新版本，马上重新启动…";
+    case "installed": return `刚从 v${update.installedFrom || "?"} 更新到 v${updateVersion()}。`;
+    case "error": return update.message || "检查更新失败。";
+    default: return "";
+  }
+}
+
+function updateInstallLabel() {
+  if (state.update.status === "downloading") return "正在下载…";
+  if (state.update.status === "installing") return "正在安装…";
+  if (state.update.staged) return "安装更新并重启";
+  return "下载并安装更新";
+}
+
+// 「关于」页的更新一块：现在的版本、检查结果、下载并安装。
+function updatePanel() {
+  const update = state.update;
+  const info = update.info;
+  const busy = updateBusy();
+  const canInstall = Boolean(info?.hasUpdate) && !busy;
+  const progress = update.progress;
+  return `
+    <section class="panel data-panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="cloud-download"></i></span><div><h2>更新</h2><p>从 GitHub Releases 检查新版本；下载后先校验再安装，装好会自动重启。</p></div>
+        <button class="ghost compact" id="updatePage" title="在浏览器里打开发布页面" ${info?.pageUrl && !busy ? "" : "disabled"}><i data-lucide="external-link"></i><span>发布页面</span></button>
+      </div>
+      <dl>
+        <dt>当前版本</dt><dd class="data-strong">v${esc(updateVersion())}</dd>
+        <dt>检查结果</dt><dd id="updateResult" class="${update.status === "error" ? "update-error" : ""}">${esc(updateResultText())}</dd>
+      </dl>
+      ${info?.hasUpdate && info.notes && update.status !== "installing" ? `<details class="update-notes"><summary>v${esc(info.latest)} 更新了什么</summary><pre>${esc(info.notes)}</pre></details>` : ""}
+      ${update.status === "downloading" ? `<div class="scan-progress${progress?.total && progress.received >= progress.total ? " is-done" : ""}" id="updateProgress"><span class="scan-progress-text" id="updateProgressText">${esc(update.message || "正在下载…")}</span></div>` : ""}
+      <div class="button-row">
+        <button class="ghost" id="updateCheck" ${busy ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>${update.status === "checking" ? "正在检查…" : "检查更新"}</span></button>
+        <button class="primary" id="updateInstall" ${canInstall ? "" : "disabled"}><i data-lucide="cloud-download"></i><span>${updateInstallLabel()}</span></button>
+        <label class="checkline rule-toggle setting-toggle update-toggle" title="启动一会儿后在后台看一眼有没有新版本；有也只提示，不会自己下载、自己装">
+          <input id="settingUpdateCheck" type="checkbox" ${update.autoCheck ? "checked" : ""}> <span>启动后自动检查更新</span>
+        </label>
+      </div>
+      <p class="field-hint">只从 GitHub 上的 LceAn/GGDesk 下载，装之前核对 SHA-256 校验值。旧程序会留成 GGDeskGo.exe.old，新版本正常启动后自动清掉；要是新版本一启动就退出，把它改回 GGDeskGo.exe 就能回到更新之前。</p>
+    </section>
+  `;
+}
+
+// 打开「关于」页时（画完之后）顺手安静地检查一次——每次启动只查这一次，查完只刷新结果那一行。
+function aboutViewOpened() {
+  if (!state.update.checkedOnce && state.update.autoCheck) {
+    state.update.checkedOnce = true;
+    queueMicrotask(() => checkForUpdateAction(true));
+  }
+  return "";
+}
+
+async function loadUpdateState() {
+  try {
+    const current = await GetUpdateState();
+    state.update = { ...state.update, current: current.current, staged: current.staged, autoCheck: current.autoCheck };
+    if (current.staged && !state.update.info) {
+      await checkForUpdateAction(true);
+    }
+  } catch (error) {
+    state.update = { ...state.update, message: readableError(error) };
+  }
+}
+
+// 检查更新。quiet 为真时不弹提示（进页面时的自动检查）。
+async function checkForUpdateAction(quiet = false) {
+  if (updateBusy()) return;
+  state.update = { ...state.update, status: "checking", message: "" };
+  if (!quiet) render();
+  let message = "";
+  let failed = false;
+  try {
+    const info = await CheckForUpdate();
+    state.update = { ...state.update, status: info.hasUpdate ? "available" : "current", info, current: info.current || state.update.current, message: "" };
+    message = info.hasUpdate ? `发现新版本 v${info.latest}` : "已经是最新版本";
+  } catch (error) {
+    failed = true;
+    message = readableError(error);
+    state.update = { ...state.update, status: "error", message };
+  }
+  if (!quiet) showToast(message, failed ? "error" : "success");
+  render();
+}
+
+function handleUpdateProgress(progress) {
+  if (progress.stage === "install") {
+    state.update = { ...state.update, status: "installing", message: progress.message || "正在换上新版本，马上重新启动…" };
+    const result = document.querySelector("#updateResult");
+    if (result) result.textContent = updateResultText();
+    return;
+  }
+  let message = progress.message || "正在下载…";
+  if (progress.stage === "download" && progress.total) {
+    message = `正在下载：${formatSize(progress.received)} / ${formatSize(progress.total)}`;
+  }
+  state.update = { ...state.update, status: "downloading", progress, message };
+  const label = document.querySelector("#updateProgressText");
+  if (label) label.textContent = message;
+  document.querySelector("#updateProgress")?.classList.toggle("is-done", Boolean(progress.total && progress.received >= progress.total));
+}
+
+// 下载并安装：真的会换掉程序、重新启动，先让用户确认。
+async function downloadAndInstallUpdateAction() {
+  const info = state.update.info;
+  if (!info?.hasUpdate || updateBusy()) return;
+  const confirmed = await openShortcutDialog({
+    title: `更新到 v${info.latest}？`,
+    message: `会从 GitHub 下载新版本${info.assetSize ? `（约 ${formatSize(info.assetSize)}）` : ""}，校验通过后换掉现在的程序，然后自动重启 GGDesk。`,
+    confirmLabel: "下载并安装",
+    icon: "cloud-download",
+  });
+  if (!confirmed) return;
+  state.update = { ...state.update, status: "downloading", progress: null, message: "准备下载…" };
+  render();
+  try {
+    await DownloadUpdate();
+    state.update.staged = true;
+    // 装的时候程序会自己退出，这一步正常情况下不会返回。
+    await InstallUpdate();
+    state.update = { ...state.update, status: "staged", message: "" };
+  } catch (error) {
+    state.update = { ...state.update, status: "error", message: readableError(error) };
+    showToast(readableError(error), "error");
+  }
+  render();
+}
+
+async function openUpdatePageAction() {
+  const url = state.update.info?.pageUrl;
+  if (!url) return;
+  try {
+    await OpenUpdatePage(url);
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
 }
 
 function errorView(message) {
@@ -2184,10 +2637,19 @@ async function handleClick(event) {
     else if (id === "dedupClean") await cleanDuplicates();
     else if (id === "saveRules") await saveRules();
     else if (id === "refreshData") await refreshAll();
+    else if (id === "fenceOrganize") await organizeDesktopIconsAction();
+    else if (id === "fenceRestore") await restoreDesktopIconsAction();
+    else if (id === "fenceRefresh") {
+      await Promise.all([loadFenceState(), loadCornerSettings()]);
+      render();
+    }
     else if (id === "backupData") await backupData();
     else if (id === "exportData") await exportData();
     else if (id === "importData") await importData();
     else if (id === "quitApp") await Quit();
+    else if (id === "updateCheck") await checkForUpdateAction();
+    else if (id === "updateInstall") await downloadAndInstallUpdateAction();
+    else if (id === "updatePage") await openUpdatePageAction();
     else if (id === "resetData") await resetData();
     else if (id === "vacuumDB" || id === "vacuumInline") await vacuumDB();
     else if (id === "checkBroken") await checkBroken();
@@ -2231,7 +2693,7 @@ async function setView(view) {
   // loadShortcuts / loadOutputPreview 结束时自己重绘；数据管理的三个加载函数不画，要在这里补一次。
   // 其余设置页没有异步加载，上面的 renderShell() 已经画好——别再画一遍：设置中心的大表画一次要上百毫秒，
   // 之前每进一个设置页都连画两遍。
-  let needsPaint = state.view === "data" || state.view === "ai";
+  let needsPaint = state.view === "data" || state.view === "desktop" || state.view === "ai" || state.view === "about";
   try {
     if (state.view === "quick") {
       await loadShortcuts();
@@ -2242,6 +2704,10 @@ async function setView(view) {
     } else if (state.view === "data") {
       state.broken = null;
       await Promise.all([loadOverview(), loadSettings(), loadBackups()]);
+    } else if (state.view === "desktop") {
+      await Promise.all([loadFenceState(), loadCornerSettings()]);
+    } else if (state.view === "about") {
+      await loadUpdateState();
     }
   } catch (error) {
     state.error = readableError(error);
@@ -2372,6 +2838,31 @@ async function handleChange(event) {
     showToast(state.hideLabels ? "启动页只显示图标" : "启动页恢复显示名称");
   } else if (target.id === "settingHotkeyEnabled") {
     await saveHotkeyEnabled(target);
+  } else if (target.id === "settingFenceEnabled") {
+    try {
+      await SetDesktopFenceEnabled(target.checked);
+      if (state.fence) state.fence.enabled = target.checked;
+      showToast(target.checked
+        ? (state.fence?.hasLayout ? "桌面格子已显示" : "桌面格子已打开：还没有整理过，点「整理桌面图标」把图标归进格子")
+        : "桌面格子已隐藏");
+    } catch (error) {
+      target.checked = !target.checked;
+      showToast(readableError(error), "error");
+    }
+  } else if (target.id === "settingUpdateCheck") {
+    state.update.autoCheck = target.checked;
+    await persistSetting("auto_update_check", target.checked ? "true" : "false");
+    showToast(target.checked ? "启动后会自动检查更新" : "不再自动检查更新；仍然可以手动检查");
+  } else if (target.id === "settingCornerEnabled" || target.id === "settingCornerDelay" || target.dataset.corner !== undefined) {
+    await saveCornerSettingsFromForm(target);
+  } else if (target.id === "settingFenceColumns") {
+    try {
+      await SetDesktopFenceColumns(Number(target.value));
+      if (state.fence) state.fence.columns = Number(target.value);
+      showToast("下次整理时按新的列数排");
+    } catch (error) {
+      showToast(readableError(error), "error");
+    }
   }
 }
 
@@ -2644,6 +3135,7 @@ function renderShortcutMainMenu(menu, item) {
   const isFolder = item.sourceType === "folder";
   const isSystem = item.sourceType === "system";
   const canElevate = Boolean(fileTarget) && !isURL && !isFolder && !isSystem;
+  const canTaskbarPin = canTaskbarPinItem(item);
   menu.dataset.mode = "main";
   menu.innerHTML = `
     <div class="shortcut-menu-name" title="${esc(item.name)}">${esc(item.name)}</div>
@@ -2654,6 +3146,7 @@ function renderShortcutMainMenu(menu, item) {
     ${contextMenuButton("copy-path", "copy", "复制目标路径", { disabled: !target || isSystem })}
     ${contextMenuButton("copy-name", "copy", "复制名称")}
     ${contextMenuButton("pin", item.pinned ? "pin-off" : "pin", item.pinned ? "取消固定" : "固定到最前")}
+    ${contextMenuButton("taskbar-pin", "panel-bottom", "固定到任务栏", { disabled: !canTaskbarPin, title: canTaskbarPin ? "" : taskbarPinUnavailableTitle(item) })}
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("category-list", "folder-input", "移动到分类", { trailingIcon: "chevron-right" })}
     ${contextMenuButton("rename", "pencil", "重命名")}
@@ -2665,6 +3158,38 @@ function renderShortcutMainMenu(menu, item) {
     ${contextMenuButton("delete", "trash-2", "从快捷页移除", { danger: true })}
   `;
   showShortcutMenu(menu);
+  // 这一项的文字要看它现在固定到任务栏上没有：菜单打开之后再去问，问到了就地改。
+  if (canTaskbarPin) refreshTaskbarPinMenuItem(item);
+}
+
+// 固定到任务栏只对程序和应用的快捷方式有意义；网页、系统命令不行。应用列表里扫进来的条目（开始菜单）也可以，
+// 能不能固定最后由后端说了算：不行的话它会把原因报回来，菜单上就地写明。
+function canTaskbarPinItem(item) {
+  return !["url", "system"].includes(item.sourceType);
+}
+
+function taskbarPinUnavailableTitle(item) {
+  if (item.sourceType === "system") return "系统命令不能固定到任务栏";
+  return "网页不能固定到任务栏";
+}
+
+async function refreshTaskbarPinMenuItem(item) {
+  let pinState;
+  try {
+    pinState = await GetTaskbarPinState(Number(item.id));
+  } catch (_) {
+    return;
+  }
+  // 问回来的时候菜单可能已经关了、或者换成了另一条的菜单。
+  const menu = document.querySelector("#shortcutMenu");
+  if (!menu || menu.hidden || menu.dataset.id !== String(item.id)) return;
+  const button = menu.querySelector('[data-context-action="taskbar-pin"]');
+  if (!button) return;
+  if (button.children[1]) button.children[1].textContent = pinState.pinned ? "从任务栏取消固定" : "固定到任务栏";
+  if (!pinState.canPin) {
+    button.disabled = true;
+    button.title = pinState.reason || "这个快捷方式不能固定到任务栏";
+  }
 }
 
 function renderShortcutCategoryMenu(menu, item) {
@@ -3334,6 +3859,15 @@ async function runShortcutAction(action, id, value = "") {
     await SetShortcutHotkey(id, cleanHotkey);
     await loadShortcuts({ anchorId: id });
     showToast(cleanHotkey ? `热键已设为 ${cleanHotkey}` : "已取消热键");
+  } else if (action === "taskbar-pin") {
+    // 固定到任务栏 / 从任务栏取消固定。后端会把它现在固定了没有报回来，照着反过来做。
+    const before = await GetTaskbarPinState(id);
+    if (!before.canPin) {
+      showToast(before.reason || "这个快捷方式不能固定到任务栏", "error");
+      return;
+    }
+    const after = await SetTaskbarPinned(id, !before.pinned);
+    showToast(after.pinned ? "已固定到任务栏" : "已从任务栏取消固定");
   } else if (action === "properties") {
     if (item) openPropertiesDialog(item);
   } else if (action === "add-manual") {

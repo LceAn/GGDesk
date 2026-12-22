@@ -1,79 +1,178 @@
 # GGDesk
 
-GGDesk 是一个面向 Windows 的桌面快捷方式扫描、分类和启动工具（Go + Wails v2 + 原生 JS 前端）。仓库同时保留旧版 Python 代码（`legacy/`，仅作迁移参考）；所有新功能都进入 `go-client/`。
+GGDesk 是一个面向 Windows 的桌面快捷方式启动器：把散落在开始菜单、应用列表和自定义目录里的程序扫出来、归好类、配上原生图标，用全局热键随叫随到；搜索框还能直接算式子、找文件、切窗口、跑命令。Go + Wails v2（WebView2）+ 无框架的原生 JS，单个 exe，免安装。
+
+旧版 Python / Qt 实现保留在 `legacy/`，仅作迁移参考；所有新功能都进 `go-client/`。
+
+**当前版本 v1.7.0** · [更新记录](README/UpdateLog.md) · [路线图](README/Roadmap.md) · [项目结构](README/ProjectStructure.md)
+
+## 快速开始
+
+1. 从 [Releases](https://github.com/LceAn/GGDesk/releases) 下载 `GGDeskGo.exe`，或者自己构建（见[开发与构建](#开发与构建)）。
+2. 双击运行，去「设置 → 扫描程序」扫一遍开始菜单和应用列表，勾选加入快捷页。
+3. 按 `Ctrl+Alt+G`（默认，可以改）随时唤出；托盘图标右键可以彻底退出。
+
+数据和配置跟着程序走：从 exe 所在目录往上找 `data/user_data.db`、`config/config.ini`，都找不到就落到 `%LOCALAPPDATA%\GGDesk`。换机用「设置 → 数据管理」里的导出 / 导入。
+
+需要 Windows 10 / 11（x64）和 WebView2 运行时（Windows 11 自带）。v1.7.0 的新功能只在 Windows 11 上验证过，见[已知限制](#已知限制)。
 
 ## 功能总览
 
 **启动页**
 
-- 应用网格 + 原生图标（exe / `.lnk` / UWP 三级回退提取，进程内 + SQLite 两级缓存）
-- 单击启动；右键菜单：启动、管理员启动、打开文件位置、复制路径、固定、移动分类、重命名、编辑目标、属性、移除（可撤销）
-- 搜索（`Ctrl+K` / `/`，高亮匹配 + 最近搜索历史）、分类筛选（数量徽标 + 识别色）、排序（名称 / 热度 / 添加时间 / 自定义拖拽）
-- 键盘：`Ctrl+1..9` 直启前九项；方向键 + Enter 导航搜索结果；Esc 逐层退出直至收起窗口
-- 拖拽：exe/lnk 拖入窗口直接入库；网格内拖拽排序（自定义排序下）；拖到分类芯片即移动分类
+- 应用网格 + 原生图标（exe、`.lnk`、应用列表三种来源逐级回退，按原尺寸取，多级缓存）
+- 单击启动。右键菜单：启动、以管理员身份运行、打开文件位置、复制目标路径 / 名称、固定到最前、固定到任务栏、移动到分类、重命名、设置别名、编辑目标路径、设置热键、属性、从快捷页移除（可撤销）
+- 搜索认拼音、首字母和连写；别名让一条快捷方式多认几个词；分类筛选带数量徽标；排序可选名称、热度、添加时间、手动拖拽、最近使用；可以只显示图标
+- 右键分类名一键启动整个分类；开着「已运行则切窗口」时再点一下就切到它现有的窗口
+- exe / lnk 拖进窗口直接入库
 
-**窗口行为**（无边框 + Acrylic 玻璃）
+**搜索框直达**（结果区第一格直接出结果，回车执行）
 
-- 全局热键切换显示/隐藏（默认 `Ctrl+Alt+G`，设置页支持按键录制）
-- 可选：失焦自动隐藏、Esc 收起、关闭按钮隐藏到后台、启动时后台待命、开机自启
-- 记住窗口大小与位置；双击标题栏最大化；数据页可重置窗口位置
-- 单实例：重复启动唤起已有窗口
+| 输入 | 做什么 |
+| :--- | :--- |
+| `12*34`、`sqrt(16)`、`2^10` | 算式，回车复制结果 |
+| `10km to mi`、`100f to c`、`1公斤 转 磅` | 单位换算 |
+| `example.com` | 打开网址 |
+| `gh wails` | 关键字搜索（「在 GitHub 搜索 “wails”」），常用网站可以自己加 |
+| `? 年度总结` | 按文件名找文件，用 Everything 的索引（需要 Everything 在后台运行） |
+| `@ explorer` | 列出 / 切换打开着的窗口 |
+| `> ipconfig /all` | 在命令提示符里运行命令 |
+| 别的 | 本地搜不到时「用必应搜索」（搜索引擎可换） |
+
+**系统命令**
+
+- 81 条系统命令的命令库：电源、常用、管理工具、控制面板项、Windows 设置页。关机、重启这类先确认；定时关机、深浅色切换不确认
+
+**桌面与鼠标**（v1.7.0）
+
+- 桌面格子：把桌面图标按快捷方式 / 文件夹 / 文件 / 系统归进四个带标题的格子，画在壁纸上面、图标下面；整理前的位置记一份，一键恢复
+- 鼠标边角：鼠标停到屏幕的角上满一会儿，触发一件事（唤出 GGDesk、显示桌面、锁屏……），四个角各配各的
+
+**任务栏与更新**（v1.7.0）
+
+- 右键「固定到任务栏」/「从任务栏取消固定」，开始菜单里的应用和自己固定的程序都认得
+- 自动更新：启动后看一眼 GitHub Releases，有新版本只在界面上提示；下载后核对 SHA-256 再安装、重启
+
+**窗口、托盘与热键**
+
+- 无边框窗口 + 液态玻璃；深浅色跟随系统或手动
+- 全局热键可以关、可以改；每条快捷方式可以有自己的热键；托盘菜单一键暂停全部热键
+- 关闭按钮可选收进托盘或退出；可选失焦自动隐藏、Esc 收起、开机自启、启动时后台待命
+- 唤出位置可选上次的位置、鼠标所在屏幕的正中、主屏幕的正中；窗口置顶；记住大小和位置；单实例
 
 **扫描与整理**
 
-- 流式扫描开始菜单 / UWP / 自定义目录（实时进度、可停止）
-- 规则引擎：黑名单、忽略目录、大小过滤、编程运行时、低质量路径、智能根目录识别（规则页可开关）
-- 智能候选主程序选择（评分排序 + 手动切换）
-- 一键智能分类（本地关键词加权）；精确与模糊（Levenshtein）两段式查重
+- 流式扫描开始菜单 / 应用列表 / 自定义目录，实时进度、可停止
+- 规则引擎：黑名单、忽略目录、大小、编程运行时、低质量路径，规则页上逐项开关
+- 智能候选主程序；一键智能分类（本地关键词，或者接本机的 AI 模型）；精确 + 模糊两段式查重；失效条目检测与清理
 
 **数据管理**
 
-- SQLite（WAL）；软删除 + 撤销；失效条目检测与一键清理（可撤销）
-- 备份（列表 / 打开目录 / 清理旧备份）、VACUUM 整理与完整性检查
-- 导出 / 导入 JSON（换机迁移，按目标去重合并）
-- 分类排序（上移 / 下移）、生成 `.lnk` 与输出目录预览
+- SQLite（WAL）；软删除 + 撤销；自动 / 手动备份；VACUUM 与完整性检查
+- 导出 / 导入 JSON（换机迁移，按目标去重合并）；分类排序；生成 `.lnk`
 
-## 架构
+## 快捷键
+
+| 场景 | 按键 |
+| :--- | :--- |
+| 唤出 / 收起 | `Ctrl+Alt+G`（默认，可改） |
+| 聚焦搜索框 | `Ctrl+K` 或 `/` |
+| 直接启动前九项 | `Ctrl+1` … `Ctrl+9` |
+| 在搜索框和网格之间往返 | `Tab` |
+| 在结果间移动 / 启动 | 方向键 / `Enter` |
+| 逐层退出，最后收起窗口 | `Esc` |
+| 帮助 | `F1`（搜索框空着时 `?` 也行） |
+
+搜索框前缀见上面的「搜索框直达」。
+
+## 目录结构
 
 ```text
-go-client/
-├── main.go               入口：单实例、StartHidden、DragAndDrop 选项
-├── app.go                App 绑定面、schema、软删除、自定义排序
-├── maintenance.go        失效检测、备份管理、VACUUM、手动添加、重排序
-├── data_transfer.go      导出 / 导入 JSON
-├── instance_windows.go   单实例互斥量 + 唤起
-├── hotkey_windows.go     全局热键（注册 / 切换显隐）
-├── autostart_windows.go  开机自启（HKCU Run）
-├── window_state.go       窗口几何记忆
-├── icon_windows.go       图标提取 + 两级缓存
-├── frontend/src/         Vite 前端（无框架原生 JS）
-└── build/bin/            wails build 输出
-legacy/                   Python/Qt 旧实现，仅作迁移参考
-config/                   扫描规则和默认配置
-data/                     本地运行时数据库（不应提交）
+GGDesk/
+├── go-client/            现行实现：Go + Wails v2
+│   ├── main.go           入口：单实例、窗口选项、启动 / 退出链路
+│   ├── app.go            App 绑定面、建表迁移、扫描编排、启动
+│   ├── *_windows.go      Windows 专项：图标、COM、热键、托盘、桌面图标、任务栏……
+│   ├── *_other.go        其它平台的占位实现（只为能编译、能跑测试）
+│   ├── *_test.go         单元测试 + 默认跳过的真机实验
+│   └── frontend/         Vite 前端（原生 JS，无框架）
+│       ├── src/          main.js（视图）、style.css、calc.js（算式）
+│       └── wailsjs/      Wails 自动生成的绑定，勿手改
+├── legacy/               Python / Qt 旧版，仅作迁移参考
+├── config/               运行时配置：config.ini + 规则列表（本地状态，不提交）
+├── data/                 本地数据库、日志、备份（本地状态，不提交）
+└── README/               更新记录、项目结构、路线图
 ```
+
+逐文件的职责见[项目结构](README/ProjectStructure.md)。
 
 ## 开发与构建
 
-需要 Go 1.25+、Node.js 22+、Wails CLI v2、Windows 环境。
+需要 Go 1.25+、Node.js 22+、Wails CLI v2，以及在 Windows 上验证桌面相关的能力。
 
 ```bash
 cd go-client
-wails build -platform windows    # 生成绑定 → 编译前端 → 产出 build/bin/go-client.exe
-go test ./...                    # 单元测试
+wails build                # 生成绑定 → 编译前端 → build/bin/go-client.exe
+go test ./...              # 单元测试（CI 跑的就是它，在 Linux 上）
+cd frontend && node --test test/calc.test.mjs   # 前端算式模块的测试
 ```
 
-注意：前端绑定由 wails 自动生成到 `frontend/wailsjs/`；改动 `src/main.js` 后必须走 `wails build`（单独 `npm run build` 会因绑定未更新而失败）。产物内嵌 `frontend/dist`，发布前记得同步到实际运行的 exe 路径。`go test` 验证配置解析、目标规范化和扫描辅助逻辑；Linux/macOS 不能替代 Windows 真机的 Wails、Shell/COM 验收。
+- 前端绑定（`frontend/wailsjs/`）由 `wails build` / `wails generate module` 生成，改了 Go 的绑定方法或 `frontend/src/main.js` 之后重新生成并一起提交。
+- 产物内嵌 `frontend/dist`，所以改了前端只跑 `npm run build` 不够，要再跑一次 `wails build`。
+- 非 Windows 的部分只保证能编译、能过单元测试；Shell / COM / 桌面这些要在 Windows 真机上验。
+
+### 测试
+
+`go test ./...` 跑的是不碰真实系统的部分：桌面格子用假的桌面视图，GitHub 用本机起的假服务器，配置和数据库用临时目录。会动真实桌面、任务栏的实验默认跳过，要用环境变量点名才会跑，而且都会先确认电脑空闲（两分钟没动鼠标键盘）。主要的几个：
+
+| 环境变量 | 做什么 |
+| :--- | :--- |
+| `GGDESK_DESKTOP_LIVE=1` | 只读地列出真实桌面的图标位置 |
+| `GGDESK_DESKTOP_VISIBLE=1` | 把格子的图层挂到真实桌面上，确认看得见 |
+| `GGDESK_FENCE_LIVE=1` | 真的整理一遍桌面再恢复（先把每个图标的位置另存一份，结束时全量核对） |
+| `GGDESK_CORNER_LIVE=1` | 真的「显示桌面」再还原一次 |
+| `GGDESK_PIN_LIVE_READ=1` | 只读地查真实的任务栏固定列表 |
+| `GGDESK_PIN_LAB=1` | 在真实任务栏上固定一次、再取消一次（四种类型的快捷方式） |
+
+完整的清单见各个 `*_test.go` 文件开头的注释。
+
+端到端联调台 `harness_test.go` 把真实的 App 方法按 Wails 绑定的约定挂在本机 HTTP 上，让构建好的前端页面在浏览器里跑起来，由脚本操作界面——不用打开 WebView2 窗口就能对着真实数据的副本验页面。它只认沙箱目录：
+
+```bash
+# 沙箱 = 一个同时有 data\user_data.db 和 config\config.ini 的目录（把真实的库和配置拷一份进去）
+GGDESK_HARNESS=<沙箱目录> GGDESK_HARNESS_PORT=9444 go test -count=1 -run TestHarnessServe -timeout 20m .
+# 页面在 http://127.0.0.1:9444/ ；POST /quit 叫停
+```
+
+## 发布
+
+1. 版本号写在 `go-client/app.go` 的 `appVersion`，「关于」页和更新检查都用它。
+2. `wails build` 产出 `go-client/build/bin/go-client.exe`，改名成 `GGDeskGo.exe`。
+3. 算校验值：`sha256sum GGDeskGo.exe`，输出原样存成 `GGDeskGo.exe.sha256`（一串十六进制，后面跟不跟文件名都行）。
+4. 发一个 Release：标签 `vX.Y.Z`，附件 `GGDeskGo.exe` 和 `GGDeskGo.exe.sha256`。
+5. 在 `README/UpdateLog.md` 最上面补这一版的记录。
+
+自动更新就是按这个约定找的：标签是版本号，附件是这两个文件；**没有校验值的版本不会被自动安装**。安装时新版本先顶着 `GGDeskGo.update.exe` 的名字起来当安装器，等旧进程退出后把旧程序改名成 `GGDeskGo.exe.old`、把自己改成 `GGDeskGo.exe` 再正常启动，新版本起来后清掉旧文件；哪一步没成都退回原样。
 
 ## 数据与隐私
 
-`data/` 下的 SQLite 数据库、WAL/SHM 文件和运行日志属于本地状态，已加入 `.gitignore`。不要提交包含个人程序路径、快捷方式目标或其他本地环境信息的数据库；发布前请检查 `git diff --cached`。
+`data/` 下的 SQLite 数据库、WAL / SHM 文件、日志和备份，以及 `config/config.ini`，都是本地状态，不要提交：里面有本机的程序路径、快捷方式目标和扫描规则。发布前检查 `git diff --cached`。
 
-## 文档
+GGDesk 不收集任何数据。会访问本机以外的东西只有两处：打开网址 / 联网搜索（用你的浏览器），和自动更新检查（访问 GitHub 的公开接口，不带任何本地信息；「启动后自动检查更新」可以关）。文件搜索走 Everything 的本机接口，不出网。「AI 模型」接的是你自己填的接口地址，密钥只存在本机配置里。
 
-- [项目结构](README/ProjectStructure.md)
-- [路线图](README/Roadmap.md)
-- [更新记录](README/UpdateLog.md)
+## 已知限制
+
+- v1.7.0 的四个新功能（桌面格子、鼠标边角、固定到任务栏、自动更新）是在 Windows 11（26200）上开发和验证的，Windows 10 和多显示器环境没有试过。
+- 「固定到任务栏」走的是资源管理器自己用的、未公开的 COM 接口（Edge 和 Chrome 也用它）。Windows 更新后它有可能变：变了的话 GGDesk 会核对结果、把没固定成的收干净，并提示到开始菜单里手动固定。
+- 「桌面格子」只挪图标的位置，不建文件夹、不改图标本身；桌面的「自动排列图标」开着时不能整理。
+- 「鼠标边角」的「锁定电脑」做的是真的锁屏，请想清楚再配。
+- 自动更新只从本仓库的 GitHub Releases 取，发布约定见上面的[发布](#发布)。
+
+## 文档索引
+
+- [更新记录](README/UpdateLog.md)：每一版做了什么、怎么验的、哪些没验
+- [项目结构](README/ProjectStructure.md)：逐文件的职责
+- [路线图](README/Roadmap.md)：现状和接下来想做的
 - [Go 客户端说明](go-client/README.md)
 
 ## 许可证
