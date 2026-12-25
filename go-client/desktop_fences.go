@@ -86,9 +86,12 @@ const (
 // FenceGrid 是桌面图标网格的量法（都是像素）：格子的宽高、第一个格子的位置、可以摆放的范围、
 // 以及要给任务栏让出的底边。
 type FenceGrid struct {
-	SpacingX, SpacingY int
-	OriginX, OriginY   int
-	Width, Height      int
+	SpacingX int `json:"spacingX"`
+	SpacingY int `json:"spacingY"`
+	OriginX  int `json:"originX"`
+	OriginY  int `json:"originY"`
+	Width    int `json:"width"`
+	Height   int `json:"height"`
 }
 
 const (
@@ -385,7 +388,8 @@ type DesktopIconLayout struct {
 	Icons   []DesktopIcon `json:"icons"`
 }
 
-// DesktopFenceState 是设置页要看的现状。
+// DesktopFenceState 是桌面页要看的现状。除了开没开、各有几个图标，还带着桌面的量法和每个图标此刻的位置：
+// 界面照着它们画一张缩略的桌面（格子在哪儿、图标在哪儿、哪几个掉在格子外），不用用户收起窗口去看真的桌面。
 type DesktopFenceState struct {
 	Supported   bool           `json:"supported"`
 	Enabled     bool           `json:"enabled"`
@@ -397,7 +401,30 @@ type DesktopFenceState struct {
 	HasLayout   bool           `json:"hasLayout"`
 	HasBackup   bool           `json:"hasBackup"`
 	BackupAt    string         `json:"backupAt"`
-	Error       string         `json:"error"`
+	Stray       int            `json:"stray"` // 整理过之后，不在自己那个格子里的图标有几个（整理之后才存到桌面上的、被手动拖出去的）
+	Grid        FenceGrid      `json:"grid"`
+	Icons       []DesktopIcon  `json:"icons"`
+	// Plan 是还没整理过时「整理之后会是什么样」：按现在的列数排出来的格子（只是算出来给界面画预览，没挪任何图标）。
+	Plan  []FenceBox `json:"plan"`
+	Error string     `json:"error"`
+}
+
+// countFenceStrays 数出有几个图标不在自己那个格子里：不在任何格子里，或者待在别的种类的格子里。
+func countFenceStrays(specs []FenceBoxSpec, icons []DesktopIcon, grid FenceGrid) int {
+	stray := 0
+	for _, icon := range icons {
+		home := false
+		for _, spec := range specs {
+			if spec.Contains(icon, grid) {
+				home = spec.Kind == icon.Kind
+				break
+			}
+		}
+		if !home {
+			stray += 1
+		}
+	}
+	return stray
 }
 
 const fenceProgressEvent = "fence:progress"
@@ -521,6 +548,111 @@ func planFenceMoves(icons []DesktopIcon, moves []FenceMove, grid FenceGrid) Fenc
 		awaiting = kept
 	}
 	return plan
+}
+
+// parkFenceBlockers 给「挡路」的图标排挪开的位置，返回这些挪动；把它们接在 moves 后面再交给 planFenceMoves。
+//
+// 恢复时只有备份里有的图标要动；整理之后才存到桌面上的文件不在备份里，本来哪儿也不去。可它要是正好压在
+// 某个图标原来的位置上，planFenceMoves 会判定那个位置空着（它只看还要动的图标），把图标硬挪到它身上——
+// 桌面上排在它后面的一串图标都会被挤走。所以先给这样的图标找离它最近的空格子挪开。
+func parkFenceBlockers(icons []DesktopIcon, moves []FenceMove, grid FenceGrid) []FenceMove {
+	if grid.SpacingX <= 0 || grid.SpacingY <= 0 {
+		return nil
+	}
+	where := make(map[int]FenceMove, len(icons))
+	for _, icon := range icons {
+		where[icon.Index] = FenceMove{Index: icon.Index, X: icon.X, Y: icon.Y}
+	}
+	target := make(map[int]FenceMove, len(moves))
+	moving := map[int]bool{}
+	goals := []FenceMove{}
+	for _, move := range moves {
+		target[move.Index] = move
+		if at := where[move.Index]; at.X != move.X || at.Y != move.Y {
+			moving[move.Index] = true
+			goals = append(goals, move)
+		}
+	}
+	if len(goals) == 0 {
+		return nil
+	}
+	parked := []FenceMove{}
+	for _, icon := range icons {
+		if moving[icon.Index] {
+			continue
+		}
+		at := where[icon.Index]
+		blocks := false
+		for _, goal := range goals {
+			if fenceRectsOverlap(goal.X, goal.Y, grid.SpacingX, grid.SpacingY, at.X, at.Y, grid.SpacingX, grid.SpacingY) {
+				blocks = true
+				break
+			}
+		}
+		if !blocks {
+			continue
+		}
+		if x, y, ok := fenceParkCell(icon.Index, where, target, grid); ok {
+			park := FenceMove{Index: icon.Index, X: x, Y: y}
+			parked = append(parked, park)
+			where[icon.Index], target[icon.Index] = park, park
+		}
+	}
+	return parked
+}
+
+// fenceParkCell 从 icon 现在的位置一圈一圈往外找空格子：没有图标占着，也不是任何图标要去的位置。
+func fenceParkCell(index int, where, target map[int]FenceMove, grid FenceGrid) (int, int, bool) {
+	free := func(x, y int) bool {
+		if x < 0 || y < 0 || (grid.Width > 0 && x+grid.SpacingX > grid.Width) || (grid.Height > 0 && y+grid.SpacingY > grid.Height) {
+			return false
+		}
+		for id, at := range where {
+			if id != index && fenceRectsOverlap(x, y, grid.SpacingX, grid.SpacingY, at.X, at.Y, grid.SpacingX, grid.SpacingY) {
+				return false
+			}
+		}
+		for _, at := range target {
+			if fenceRectsOverlap(x, y, grid.SpacingX, grid.SpacingY, at.X, at.Y, grid.SpacingX, grid.SpacingY) {
+				return false
+			}
+		}
+		return true
+	}
+	start, ok := where[index]
+	if !ok {
+		return 0, 0, false
+	}
+	startCol := floorDiv(start.X-grid.OriginX, grid.SpacingX)
+	startRow := floorDiv(start.Y-grid.OriginY, grid.SpacingY)
+	maxCol, maxRow := 64, 64
+	if grid.Width > 0 {
+		maxCol = floorDiv(grid.Width-grid.OriginX, grid.SpacingX)
+	}
+	if grid.Height > 0 {
+		maxRow = floorDiv(grid.Height-grid.OriginY, grid.SpacingY)
+	}
+	// 第 0 圈是它自己现在的位置（正挡着路），从第 1 圈找起。
+	for radius := 1; radius <= max(maxCol, maxRow)+2; radius++ {
+		for row := startRow - radius; row <= startRow+radius; row++ {
+			for col := startCol - radius; col <= startCol+radius; col++ {
+				if absInt(col-startCol) != radius && absInt(row-startRow) != radius {
+					continue
+				}
+				if x, y := grid.OriginX+col*grid.SpacingX, grid.OriginY+row*grid.SpacingY; free(x, y) {
+					return x, y, true
+				}
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 // fenceRectsOverlap 报告左上角在 (ax,ay)、大小 aw×ah 的矩形和另一个矩形有没有重叠（只挨着边不算）。

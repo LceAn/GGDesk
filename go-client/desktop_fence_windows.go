@@ -276,7 +276,7 @@ func desktopDirs() []string {
 func (s *desktopFenceService) state() DesktopFenceState {
 	s.mu.Lock()
 	state := DesktopFenceState{Supported: true, Enabled: s.enabled, Columns: s.columns, HasLayout: len(s.specs) > 0,
-		Kinds: map[string]int{}, Boxes: []FenceBox{}, Error: s.lastError}
+		Kinds: map[string]int{}, Boxes: []FenceBox{}, Icons: []DesktopIcon{}, Plan: []FenceBox{}, Error: s.lastError}
 	s.lastError = ""
 	s.mu.Unlock()
 	if savedAt, ok := readDesktopLayoutBackupTime(s.backupFile); ok {
@@ -299,12 +299,18 @@ func (s *desktopFenceService) state() DesktopFenceState {
 	for _, icon := range icons {
 		state.Kinds[icon.Kind] += 1
 	}
+	// 桌面的量法和每个图标的位置一并交给界面：它照着画缩略的桌面，不用用户收起窗口去看。
+	state.Grid = fenceGridFor(icons, view)
+	state.Icons = icons
 	s.mu.Lock()
-	specs := s.specs
+	specs, columns := s.specs, s.columns
 	s.mu.Unlock()
 	if len(specs) > 0 {
-		grid := fenceGridFor(icons, view)
-		state.Boxes = fenceBoxesFor(specs, grid, countFenceIcons(specs, icons, grid))
+		state.Boxes = fenceBoxesFor(specs, state.Grid, countFenceIcons(specs, icons, state.Grid))
+		state.Stray = countFenceStrays(specs, icons, state.Grid)
+	} else if state.IconCount > 0 && !state.AutoArrange {
+		// 还没整理过：先把「整理之后会是什么样」排出来给界面画预览，图标一个都不挪。
+		state.Plan = layoutDesktopFences(icons, state.Grid, columns).Boxes
 	}
 	return state
 }
@@ -371,9 +377,13 @@ func (s *desktopFenceService) organize() (report DesktopFenceReport, err error) 
 	s.mu.Unlock()
 	grid := fenceGridFor(icons, view)
 	layout := layoutDesktopFences(icons, grid, columns)
-	// 先备份再动：中途失败了也还能照备份恢复回去。
-	if err := writeDesktopLayoutBackup(s.backupFile, icons, s.now()); err != nil {
-		return report, fmt.Errorf("记不下图标原来的位置，没有整理：%w", err)
+	// 第一次整理才记下「整理前的位置」，先记再动：中途失败了也还能照它恢复回去。
+	// 之后在格子里再整理（归位新图标、换了列数重排）不动这份备份：它留着的始终是最初整理之前的样子，
+	// 「恢复整理前的位置」才能一路退回去。
+	if !s.keepsOriginalBackup() {
+		if err := writeDesktopLayoutBackup(s.backupFile, icons, s.now()); err != nil {
+			return report, fmt.Errorf("记不下图标原来的位置，没有整理：%w", err)
+		}
 	}
 	// 一步一步挪，每一步都落在当时空着的位置上（见 planFenceMoves）。
 	plan := planFenceMoves(icons, layout.Moves, grid)
@@ -420,6 +430,18 @@ func (s *desktopFenceService) organize() (report DesktopFenceReport, err error) 
 	return report, nil
 }
 
+// keepsOriginalBackup 报告这次整理要不要留着已有的备份不动：桌面上已经排着格子、并且最初那份备份还在时为真。
+func (s *desktopFenceService) keepsOriginalBackup() bool {
+	s.mu.Lock()
+	laidOut := len(s.specs) > 0
+	s.mu.Unlock()
+	if !laidOut {
+		return false
+	}
+	_, err := readDesktopLayoutBackup(s.backupFile)
+	return err == nil
+}
+
 // restore 把图标放回上一次整理之前的位置，格子随之撤掉。
 func (s *desktopFenceService) restore() (int, error) {
 	backup, err := readDesktopLayoutBackup(s.backupFile)
@@ -444,8 +466,10 @@ func (s *desktopFenceService) restore() (int, error) {
 			moves = append(moves, FenceMove{Index: icon.Index, X: target.X, Y: target.Y})
 		}
 	}
-	// 回去也一样：每一步都落在当时空着的位置上。
-	plan := planFenceMoves(icons, moves, fenceGridFor(icons, view))
+	// 回去也一样：每一步都落在当时空着的位置上。整理之后才存到桌面上的图标不在备份里，
+	// 它要是正好占着谁原来的位置，先挪到旁边的空位上去（见 parkFenceBlockers）。
+	grid := fenceGridFor(icons, view)
+	plan := planFenceMoves(icons, append(moves, parkFenceBlockers(icons, moves, grid)...), grid)
 	restored := 0
 	for i, move := range plan.Moves {
 		if s.progress != nil {

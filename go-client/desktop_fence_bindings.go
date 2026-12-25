@@ -1,6 +1,13 @@
 package main
 
-import wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+import (
+	"fmt"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// revealDesktop 在测试里换成记录器：测试里不能真的去显示桌面（列窗口的 listOpenWindows 本来就是可以替换的）。
+var revealDesktop = toggleDesktop
 
 // GetDesktopFenceState 报告桌面格子的现状：开没开、桌面上有多少图标、各类几个、格子在哪儿。
 func (a *App) GetDesktopFenceState() DesktopFenceState {
@@ -41,6 +48,22 @@ func (a *App) RestoreDesktopIconLayout() (int, error) {
 		return 0, errFenceUnsupported
 	}
 	return a.fence.restore()
+}
+
+// PeekDesktop 收起 GGDesk 的窗口、显示桌面：整理完图标，总得看一眼桌面上的效果。
+// 桌面上已经没有别的窗口时不再按「显示桌面」——那会把刚收起的窗口全放回来。
+func (a *App) PeekDesktop() error {
+	othersOpen := len(listOpenWindows()) > 0
+	if a.ctx != nil {
+		wailsruntime.WindowHide(a.ctx)
+	}
+	if !othersOpen {
+		return nil
+	}
+	if err := revealDesktop(); err != nil {
+		return fmt.Errorf("没有显示出桌面：%w", err)
+	}
+	return nil
 }
 
 // emitFenceProgress 把整理 / 恢复的进度推给界面（几百毫秒一个事件，界面上好显示「正在挪 60 / 132」）。

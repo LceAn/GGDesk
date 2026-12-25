@@ -219,6 +219,8 @@ func TestHarnessServe(t *testing.T) {
 	}
 	app.fence.start()
 	defer app.fence.shutdown()
+	// 「查看桌面」在联调台里只是走个过场：真去按「显示桌面」会把用户正开着的窗口全收起来。
+	revealDesktop = func() error { return nil }
 	emitUpdateEvent = func(_ context.Context, event string, payload any) { events.emit(event, payload) }
 
 	done := make(chan struct{})

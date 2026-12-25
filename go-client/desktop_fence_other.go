@@ -19,7 +19,7 @@ func (s *desktopFenceService) start()    {}
 func (s *desktopFenceService) shutdown() {}
 
 func (s *desktopFenceService) state() DesktopFenceState {
-	return DesktopFenceState{Kinds: map[string]int{}, Boxes: []FenceBox{}}
+	return DesktopFenceState{Kinds: map[string]int{}, Boxes: []FenceBox{}, Icons: []DesktopIcon{}, Plan: []FenceBox{}}
 }
 
 func (s *desktopFenceService) setEnabled(bool) error { return errFenceUnsupported }

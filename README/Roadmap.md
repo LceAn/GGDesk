@@ -1,6 +1,6 @@
 # 📅 GGDesk Roadmap
 
-> 当前版本 v1.7.0（2026-12-22）。下面先是 Go / Wails 版的现状和接下来的打算，再往下是 Python / PySide6 时期（Beta 5+）的原始规划，作为历史对照。
+> 当前版本 v1.8.0（2026-12-26）。下面先是 Go / Wails 版的现状和接下来的打算，再往下是 Python / PySide6 时期（Beta 5+）的原始规划，作为历史对照。
 
 #### ⚙️ Go / Wails 版现状（2026-12）
 
@@ -17,7 +17,7 @@
 | Long-task Progress | ✅ 已完成 | 流式扫描、AI 分类、整理桌面图标都有进度 |
 | AI Core / Auto-Category | ✅ 已完成 | 本地关键词分类 + 任何「OpenAI 兼容」的模型（本机或云端） |
 | Update Check | ✅ 已完成 | v1.7.0：检查 GitHub Releases、校验 SHA-256、安装、重启 |
-| Desktop Mode | ✅ 已完成 | v1.7.0 桌面格子：按类型归进带标题的格子，画在壁纸上面、图标下面 |
+| Desktop Mode | ✅ 已完成 | v1.8.0 桌面格子搬到顶层：桌面缩略图、主页卡片、托盘入口、搜索动作；再整理不覆盖最初的备份 |
 | Desktop Interaction | ✅ 已完成 | v1.7.0 鼠标边角触发、固定到任务栏 |
 | Usage Analytics | 🟡 部分 | `run_count` 记录了，热度排序有了；没有单独的统计视图 |
 | Visual Badges | ⬜ 未开始 | 来源角标（Steam / 应用列表 / 本地） |
@@ -25,7 +25,7 @@
 
 #### 🔜 接下来想做的
 
-- 在 Windows 10 和多显示器上验证 v1.7.0 的四个功能（目前只在 Windows 11 26200、单显示器上验过）。
+- 在 Windows 10 和多显示器上验证桌面格子、鼠标边角、固定到任务栏、自动更新（目前只在 Windows 11 26200、单显示器上验过）。
 - 桌面格子：格子可以拖动、调大小、自定义分组；鼠标真的甩到角上的触发在真进程里验一遍。
 - 发第一个 GitHub Release（`GGDeskGo.exe` + `GGDeskGo.exe.sha256`），让自动更新在真实发布上跑通一次。
 - 自定义图标、来源角标。
@@ -80,7 +80,7 @@
 
 | Feature | Priority | Plan | Description |
 | :--- | :--- | :--- | :--- |
-| **Desktop Mode** | ❓ TBD | Future | **桌面格子 (Fences)**：嵌入桌面的分区收纳格，支持显示日历/天气。 |
+| **Desktop Mode** | ✅ Done（v1.7.0 起，v1.8.0 搬上顶层） | v1.8.0 | **桌面格子 (Fences)**：嵌入桌面的分区收纳格；日历/天气小组件仍只是想法。 |
 | **Waterfall** | ❓ TBD | Future | **瀑布流 (Edge Bar)**：鼠标触碰屏幕边缘触发的侧边启动栏。 |
 
 ---

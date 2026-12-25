@@ -27,11 +27,26 @@ type fakeGitHub struct {
 	ua      string
 }
 
+// nextReleaseTag 是模拟的「比当前版本新一版」的标签：跟着 appVersion 走（1.8.0 → v1.9.0），
+// 发版改了 appVersion 之后这些测试不用跟着改。
+func nextReleaseTag() string {
+	parts := strings.Split(appVersion, ".")
+	if len(parts) != 3 {
+		return "v99.0.0"
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return "v99.0.0"
+	}
+	return "v" + parts[0] + "." + strconv.Itoa(minor+1) + ".0"
+}
+
 func newFakeGitHub(t *testing.T, program, checksum []byte) *fakeGitHub {
 	t.Helper()
 	f := &fakeGitHub{status: http.StatusOK, files: map[string][]byte{"/download/GGDeskGo.exe": program, "/download/GGDeskGo.exe.sha256": checksum}}
+	tag := nextReleaseTag()
 	f.release = githubRelease{
-		TagName: "v1.8.0", Name: "更快一点", Body: "## 改了什么\n- 修了一些问题", HTMLURL: "https://github.com/LceAn/GGDesk/releases/tag/v1.8.0",
+		TagName: tag, Name: "更快一点", Body: "## 改了什么\n- 修了一些问题", HTMLURL: "https://github.com/LceAn/GGDesk/releases/tag/" + tag,
 		PublishedAt: "2027-01-01T00:00:00Z",
 		Assets: []githubAsset{
 			{Name: "GGDeskGo.exe", Size: int64(len(program)), BrowserDownloadURL: "/download/GGDeskGo.exe"},
@@ -186,7 +201,8 @@ func TestCheckForUpdateOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.HasUpdate || info.Latest != "1.8.0" || info.Title != "更快一点" || info.PageURL != "https://github.com/LceAn/GGDesk/releases/tag/v1.8.0" {
+	next := strings.TrimPrefix(nextReleaseTag(), "v")
+	if !info.HasUpdate || info.Latest != next || info.Title != "更快一点" || info.PageURL != "https://github.com/LceAn/GGDesk/releases/tag/v"+next {
 		t.Errorf("检查结果不对：%+v", info)
 	}
 	if len(rig.checked) != 1 || rig.github.ua != "GGDesk/"+appVersion {
@@ -224,7 +240,7 @@ func TestDownloadUpdateVerifiesChecksum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !info.HasUpdate || info.Latest != "1.8.0" {
+	if !info.HasUpdate || info.Latest != strings.TrimPrefix(nextReleaseTag(), "v") {
 		t.Errorf("下载的结果里应当带着版本信息：%+v", info)
 	}
 	staged := filepath.Join(rig.dir, "GGDeskGo.exe.new")

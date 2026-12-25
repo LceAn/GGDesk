@@ -246,13 +246,22 @@ func (a *App) focusRunning() bool {
 	return err == nil && bundle.Settings["focus_running"] == "true"
 }
 
-// openSettingsFromTray 托盘菜单的「设置」：叫出主窗口并直接进设置页。
-func (a *App) openSettingsFromTray() {
+// openViewFromTray 托盘菜单的「设置」「桌面格子」：叫出主窗口并直接进那一页。
+func (a *App) openViewFromTray(view string) {
 	if a.ctx == nil {
 		return
 	}
 	showMainWindow(a.ctx, a.popupPositionSetting())
-	wailsruntime.EventsEmit(a.ctx, navigateEvent, "settings")
+	wailsruntime.EventsEmit(a.ctx, navigateEvent, view)
+}
+
+func (a *App) openSettingsFromTray() {
+	a.openViewFromTray("settings")
+}
+
+// openDesktopFromTray 托盘菜单的「桌面格子」。
+func (a *App) openDesktopFromTray() {
+	a.openViewFromTray("desktop")
 }
 
 // systemCloseHides 报告一次不是明确要求退出的关闭该不该改成收进托盘：只看「关闭按钮行为」这一项设置。

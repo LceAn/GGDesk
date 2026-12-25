@@ -122,6 +122,8 @@ export function OrganizeDesktopIcons():Promise<main.DesktopFenceReport>;
 
 export function PauseHotkeys(arg1:boolean):Promise<void>;
 
+export function PeekDesktop():Promise<void>;
+
 export function PickDirectory(arg1:string):Promise<string>;
 
 export function PickOutputFolder():Promise<string>;

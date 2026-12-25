@@ -284,6 +284,48 @@ export namespace main {
 	        this.columns = source["columns"];
 	    }
 	}
+	export class DesktopIcon {
+	    index: number;
+	    name: string;
+	    x: number;
+	    y: number;
+	    kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopIcon(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.name = source["name"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.kind = source["kind"];
+	    }
+	}
+	export class FenceGrid {
+	    spacingX: number;
+	    spacingY: number;
+	    originX: number;
+	    originY: number;
+	    width: number;
+	    height: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FenceGrid(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.spacingX = source["spacingX"];
+	        this.spacingY = source["spacingY"];
+	        this.originX = source["originX"];
+	        this.originY = source["originY"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	    }
+	}
 	export class FenceBox {
 	    kind: string;
 	    title: string;
@@ -319,6 +361,10 @@ export namespace main {
 	    hasLayout: boolean;
 	    hasBackup: boolean;
 	    backupAt: string;
+	    stray: number;
+	    grid: FenceGrid;
+	    icons: DesktopIcon[];
+	    plan: FenceBox[];
 	    error: string;
 	
 	    static createFrom(source: any = {}) {
@@ -337,6 +383,10 @@ export namespace main {
 	        this.hasLayout = source["hasLayout"];
 	        this.hasBackup = source["hasBackup"];
 	        this.backupAt = source["backupAt"];
+	        this.stray = source["stray"];
+	        this.grid = this.convertValues(source["grid"], FenceGrid);
+	        this.icons = this.convertValues(source["icons"], DesktopIcon);
+	        this.plan = this.convertValues(source["plan"], FenceBox);
 	        this.error = source["error"];
 	    }
 	
@@ -360,6 +410,7 @@ export namespace main {
 	}
 	
 	
+	
 	export class ExportReport {
 	    path: string;
 	    shortcuts: number;
@@ -378,6 +429,7 @@ export namespace main {
 	        this.cancelled = source["cancelled"];
 	    }
 	}
+	
 	
 	export class FileHit {
 	    name: string;

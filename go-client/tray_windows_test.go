@@ -100,19 +100,20 @@ func trayMenuItems(menu uintptr) []string {
 }
 
 // TestTrayMenuListsShowPauseSettingsExit 托盘菜单的条目和顺序；「暂停全部热键」在停着的时候打勾；
-// 没接上暂停 / 设置的回调时就不出这两项。
+// 没接上暂停 / 桌面格子 / 设置的回调时就不出对应的那几项。
 func TestTrayMenuListsShowPauseSettingsExit(t *testing.T) {
 	paused := false
 	tray := &trayService{
 		paused:      func() bool { return paused },
 		togglePause: func() {},
+		onDesktop:   func() {},
 		onSettings:  func() {},
 	}
 	menu := tray.buildTrayMenu()
 	if menu == 0 {
 		t.Fatal("CreatePopupMenu 失败")
 	}
-	want := []string{"显示主窗口", "暂停全部热键", "设置", "-", "退出 GGDesk"}
+	want := []string{"显示主窗口", "暂停全部热键", "桌面格子", "设置", "-", "退出 GGDesk"}
 	if got := trayMenuItems(menu); !slices.Equal(got, want) {
 		t.Fatalf("menu = %v, want %v", got, want)
 	}
@@ -120,9 +121,16 @@ func TestTrayMenuListsShowPauseSettingsExit(t *testing.T) {
 
 	paused = true
 	menu = tray.buildTrayMenu()
-	want = []string{"显示主窗口", "*暂停全部热键", "设置", "-", "退出 GGDesk"}
+	want = []string{"显示主窗口", "*暂停全部热键", "桌面格子", "设置", "-", "退出 GGDesk"}
 	if got := trayMenuItems(menu); !slices.Equal(got, want) {
 		t.Fatalf("paused menu = %v, want %v", got, want)
+	}
+	procDestroyMenu.Call(menu)
+
+	menu = (&trayService{onSettings: func() {}}).buildTrayMenu()
+	want = []string{"显示主窗口", "设置", "-", "退出 GGDesk"}
+	if got := trayMenuItems(menu); !slices.Equal(got, want) {
+		t.Fatalf("menu without the desktop hook = %v, want %v", got, want)
 	}
 	procDestroyMenu.Call(menu)
 
@@ -142,6 +150,7 @@ func TestTrayCommandsReachTheirHandlers(t *testing.T) {
 	tray := &trayService{
 		paused:      func() bool { return paused },
 		togglePause: func() { paused = !paused },
+		onDesktop:   func() { handled = append(handled, "desktop") },
 		onSettings:  func() { handled = append(handled, "settings") },
 		onExit:      func() { handled = append(handled, "exit") },
 	}
@@ -149,16 +158,18 @@ func TestTrayCommandsReachTheirHandlers(t *testing.T) {
 	if !paused {
 		t.Fatal("「暂停全部热键」应当切到暂停")
 	}
+	tray.runTrayCommand(0, trayCmdDesktop)
 	tray.runTrayCommand(0, trayCmdSettings)
 	tray.runTrayCommand(0, trayCmdPause)
 	tray.runTrayCommand(0, trayCmdExit)
 	tray.runTrayCommand(0, 0)
-	if paused || !slices.Equal(handled, []string{"settings", "exit"}) {
+	if paused || !slices.Equal(handled, []string{"desktop", "settings", "exit"}) {
 		t.Fatalf("paused = %v, handled = %v", paused, handled)
 	}
 	bare := &trayService{}
 	bare.runTrayCommand(0, trayCmdShow)
 	bare.runTrayCommand(0, trayCmdPause)
+	bare.runTrayCommand(0, trayCmdDesktop)
 	bare.runTrayCommand(0, trayCmdSettings)
 	bare.runTrayCommand(0, trayCmdExit)
 }

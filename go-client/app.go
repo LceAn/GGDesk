@@ -23,7 +23,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.7.0"
+const appVersion = "1.8.0"
 
 type App struct {
 	ctx    context.Context
@@ -156,6 +156,7 @@ func (a *App) startup(ctx context.Context) {
 	if a.tray != nil {
 		a.tray.onExit = a.quitFromTray
 		a.tray.onSettings = a.openSettingsFromTray
+		a.tray.onDesktop = a.openDesktopFromTray
 		a.tray.paused = func() bool { return a.HotkeysPaused() }
 		a.tray.togglePause = a.toggleHotkeysFromTray
 		a.tray.summonPosition = a.popupPositionSetting

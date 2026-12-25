@@ -242,6 +242,10 @@ export function PauseHotkeys(arg1) {
   return window['go']['main']['App']['PauseHotkeys'](arg1);
 }
 
+export function PeekDesktop() {
+  return window['go']['main']['App']['PeekDesktop']();
+}
+
 export function PickDirectory(arg1) {
   return window['go']['main']['App']['PickDirectory'](arg1);
 }

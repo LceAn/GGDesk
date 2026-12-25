@@ -2,7 +2,8 @@ package main
 
 import (
 	"math"
-	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -80,7 +81,7 @@ func (a *App) AnalyzeDuplicates(threshold float64) (DedupResult, error) {
 			groups = append(groups, markKeeper(DuplicateGroup{
 				Key:    strings.ToLower(items[i].Name),
 				Items:  group,
-				Reason: "名称或路径相似",
+				Reason: "名称相近",
 			}))
 		}
 	}
@@ -169,24 +170,186 @@ func duplicateScore(s Shortcut) int {
 	return score
 }
 
+var (
+	// 名字里的数字：版本号（2025.2.4、v3.11）、年份、位数（64、x64、x86）都算，按出现的先后记下来。
+	duplicateNumberPattern = regexp.MustCompile(`(?i)\b[vx]?\d+(?:\.\d+)*\b`)
+	// 带点的版本号：拆词之前先去掉，Clion 2025.2.4 和 CLion 的词才对得上。
+	duplicateVersionPattern = regexp.MustCompile(`(?i)\bv?\d+(?:\.\d+)+\b`)
+	// 名字拆成词：字母和数字连写一串（x64、1Password、VS2015）算一个词，汉字连写算一个词，"+"也算
+	// （Notepad++ 和 Notepad 不是一回事），别的符号只当分隔符。
+	duplicateTokenPattern = regexp.MustCompile(`\++|[\p{Latin}\p{N}]+|[\p{Han}]+|[\p{L}\p{N}]+`)
+	// duplicateGenericStems 是一大堆快捷方式共用的主程序文件名：主程序同名说明不了它们是同一个程序。
+	duplicateGenericStems = map[string]bool{
+		"setup": true, "install": true, "uninstall": true, "unins000": true, "update": true, "updater": true,
+		"launcher": true, "start": true, "run": true, "app": true, "application": true, "bin": true, "helper": true,
+		"rundll32": true, "control": true, "explorer": true, "cmd": true, "powershell": true, "pwsh": true,
+		"mshta": true, "wscript": true, "cscript": true, "javaw": true, "java": true, "pythonw": true, "python": true, "node": true,
+		"scenario": true, "shell": true, "dashboard": true, "service": true, "agent": true,
+	}
+)
+
+// looksSimilar 判断两条快捷方式像不像「同一个程序的两个入口」。宁可漏报也不能误报：分析出来的每一组
+// 默认都是勾着待清理的，把两个不同的程序说成重复，一点「清理」就少一个启动入口。
+//
+// 只认三种情况：
+//   - 名字去掉版本号之后一模一样（Clion 2025.2.4 和 CLion）；
+//   - 指向同一个主程序，并且一个名字是另一个的一部分（Chrome 和 Google Chrome），或者有共同的词
+//     （VS Code 和 Visual Studio Code，都是 Code.exe）；
+//   - 同样多的词里只差一个，而那两个词只差一两个字母（打错的字）。
+//
+// 前两种都得先过「数字对得上」这一关：Python 3.11 和 Python 3.9、AutoCAD 2023 和 2024、64 位和 32 位，
+// 名字只差在数字上，那是同一个软件的不同版本，装了的人两个都要。
+//
+// 以前是拿整串名字算编辑距离、再看子串：password 里有 word，所以 1Password 和 Word 算重复；
+// 同版本的 JetBrains 全家桶共享 2025.2.4，CLion 和 GoLand 也算重复。threshold（0.1～1）现在只管
+// 最后一种情况里那两个词可以差多少：默认 0.6 时要相像到 0.8，拉到 1.0 就只认一模一样的。
 func looksSimilar(a, b DuplicateItem, threshold float64) bool {
-	nameA := normalizeText(a.Name)
-	nameB := normalizeText(b.Name)
-	if nameA == "" || nameB == "" {
+	tokensA, tokensB := duplicateTokens(a.Name), duplicateTokens(b.Name)
+	if len(tokensA) == 0 || len(tokensB) == 0 {
 		return false
 	}
-	if strings.Contains(nameA, nameB) || strings.Contains(nameB, nameA) {
-		return true
+	if compatibleNumbers(a.Name, b.Name) {
+		if slices.Equal(tokensA, tokensB) {
+			return true
+		}
+		if sameProgramStem(a, b) {
+			if shorter, ok := containsSequence(tokensA, tokensB); ok && (len(shorter) >= 2 || len(strings.Join(shorter, "")) >= 6) {
+				return true
+			}
+			if sharesToken(tokensA, tokensB) {
+				return true
+			}
+		}
 	}
-	if similarityRatio(nameA, nameB) >= threshold {
-		return true
+	return typoVariant(tokensA, tokensB, threshold)
+}
+
+// compatibleNumbers 报告两个名字里的数字对不对得上：一边有的数字，另一边也得都有。多出来的数字只能出现在
+// 其中一边（Chrome 和 Chrome 118 是同一个程序的两个入口）；两边各有对方没有的数字就是不同的版本。
+func compatibleNumbers(nameA, nameB string) bool {
+	numbersA, numbersB := nameNumbers(nameA), nameNumbers(nameB)
+	return numbersCover(numbersA, numbersB) || numbersCover(numbersB, numbersA)
+}
+
+func nameNumbers(name string) []string {
+	numbers := []string{}
+	for _, number := range duplicateNumberPattern.FindAllString(name, -1) {
+		numbers = append(numbers, strings.ToLower(number))
 	}
-	pathA := strings.ToLower(filepath.Dir(firstNonEmpty(a.ExePath, a.LnkPath)))
-	pathB := strings.ToLower(filepath.Dir(firstNonEmpty(b.ExePath, b.LnkPath)))
-	if len(commonPrefix(pathA, pathB)) > 8 && similarityRatio(nameA, nameB) >= threshold-0.12 {
-		return true
+	return numbers
+}
+
+// numbersCover 报告 small 里的数字 big 是不是都有（同一个数字出现几次也算）。
+func numbersCover(small, big []string) bool {
+	counts := map[string]int{}
+	for _, number := range big {
+		counts[number] += 1
+	}
+	for _, number := range small {
+		if counts[number] == 0 {
+			return false
+		}
+		counts[number] -= 1
+	}
+	return true
+}
+
+// duplicateTokens 把显示名拆成词：去掉带点的版本号，英文不分大小写。
+func duplicateTokens(name string) []string {
+	tokens := []string{}
+	for _, token := range duplicateTokenPattern.FindAllString(duplicateVersionPattern.ReplaceAllString(name, " "), -1) {
+		tokens = append(tokens, strings.ToLower(token))
+	}
+	return tokens
+}
+
+// containsSequence 报告 tokens 是不是包含 other 这一串连续的词；包含时把较短的那一串返回出去。
+func containsSequence(tokens, other []string) ([]string, bool) {
+	longer, shorter := tokens, other
+	if len(shorter) > len(longer) {
+		longer, shorter = other, tokens
+	}
+	if len(shorter) == 0 || len(shorter) >= len(longer) {
+		return nil, false
+	}
+	for start := 0; start+len(shorter) <= len(longer); start++ {
+		if slices.Equal(longer[start:start+len(shorter)], shorter) {
+			return shorter, true
+		}
+	}
+	return nil, false
+}
+
+func sharesToken(tokensA, tokensB []string) bool {
+	for _, token := range tokensA {
+		if slices.Contains(tokensB, token) {
+			return true
+		}
 	}
 	return false
+}
+
+// typoVariant 报告两串词是不是「同样多的词里只差一个，而那两个词只差一两个字母」。
+// 只有一个词的名字（telegram 和 telegran）要求更长、更像：短名字之间碰巧像的太多了（codex 和 comet）。
+func typoVariant(tokensA, tokensB []string, threshold float64) bool {
+	if len(tokensA) != len(tokensB) {
+		return false
+	}
+	// 默认阈值 0.6：那两个词要相像到 0.8（六个字母里错一个）。
+	need := math.Max(0.6, math.Min(threshold+0.2, 1))
+	if len(tokensA) == 1 {
+		return len(tokensA[0]) >= 6 && len(tokensB[0]) >= 6 && similarityRatio(tokensA[0], tokensB[0]) >= math.Max(need, 0.85)
+	}
+	differences := 0
+	for i, token := range tokensA {
+		if token == tokensB[i] {
+			continue
+		}
+		if similarityRatio(token, tokensB[i]) < need {
+			return false
+		}
+		differences += 1
+	}
+	return differences == 1
+}
+
+// sameProgramStem 报告两条快捷方式是不是指向同名的主程序文件（chrome.exe 和 chrome.exe，哪怕装在不同目录）。
+// 主程序文件名是大家共用的那种（setup.exe、rundll32.exe）、或者短得说明不了问题（qq.exe）时不算；
+// 扩展名不同也不算（appverif.exe 是工具，appverif.chm 是它的帮助文件）。
+func sameProgramStem(a, b DuplicateItem) bool {
+	stemA, stemB := programStem(a), programStem(b)
+	if stemA == "" || stemA != stemB {
+		return false
+	}
+	extA, extB := windowsPathExt(firstNonEmpty(a.ExePath, a.LnkPath)), windowsPathExt(firstNonEmpty(b.ExePath, b.LnkPath))
+	return strings.EqualFold(extA, extB)
+}
+
+// windowsPathBase 取路径最后一段，两种分隔符都认：快捷方式库里存的多是 Windows 路径，而测试在 Linux 上跑，
+// filepath.Base 在那边不把反斜杠当分隔符，整条路径会被当成文件名。
+func windowsPathBase(path string) string {
+	if at := strings.LastIndexAny(path, `/\`); at >= 0 {
+		return path[at+1:]
+	}
+	return path
+}
+
+// windowsPathExt 取扩展名（带点），规则同 windowsPathBase。
+func windowsPathExt(path string) string {
+	base := windowsPathBase(path)
+	if at := strings.LastIndex(base, "."); at > 0 {
+		return base[at:]
+	}
+	return ""
+}
+
+func programStem(item DuplicateItem) string {
+	base := windowsPathBase(firstNonEmpty(item.ExePath, item.LnkPath))
+	stem := strings.ToLower(strings.TrimSuffix(base, windowsPathExt(base)))
+	if len(stem) < 4 || duplicateGenericStems[stem] {
+		return ""
+	}
+	return stem
 }
 
 func similarityRatio(a, b string) float64 {
@@ -246,13 +409,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func commonPrefix(a, b string) string {
-	n := minInt(len(a), len(b))
-	i := 0
-	for i < n && a[i] == b[i] {
-		i++
-	}
-	return a[:i]
 }

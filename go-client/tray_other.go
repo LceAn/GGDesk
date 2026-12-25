@@ -10,6 +10,7 @@ type trayService struct {
 	// onExit 与 Windows 版一致（菜单里「退出 GGDesk」的动作）；这里没有菜单，只是让 app.go 不必分平台。
 	onExit         func()
 	onSettings     func()
+	onDesktop      func()
 	paused         func() bool
 	togglePause    func()
 	summonPosition func() string

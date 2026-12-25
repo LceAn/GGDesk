@@ -410,3 +410,85 @@ func TestPlanFenceMovesNeverCrowdsAnotherIcon(t *testing.T) {
 		}
 	}
 }
+
+// 恢复时给挡路的新图标让位：整理之后才存到桌面上的图标不在备份里，本来不动，可它正好压着别人原来的位置。
+// 不先挪开的话，planFenceMoves 会把图标硬挪到它身上（它只看还要动的图标），桌面上后面的一串都会被挤走。
+func TestParkFenceBlockersMovesANewcomerAside(t *testing.T) {
+	grid := FenceGrid{SpacingX: 76, SpacingY: 84, OriginX: 22, OriginY: 2, Width: 1280, Height: 704}
+	icons := []DesktopIcon{
+		{Index: 0, Name: "甲", X: 300, Y: 300},
+		{Index: 1, Name: "乙", X: 98, Y: 2},
+		{Index: 2, Name: "新文件", X: 22, Y: 2},
+	}
+	// 甲要回到 (22,2)，那里压着整理之后才存下来的「新文件」；乙已经在原位。
+	moves := []FenceMove{{Index: 0, X: 22, Y: 2}, {Index: 1, X: 98, Y: 2}}
+	parked := parkFenceBlockers(icons, moves, grid)
+	if len(parked) != 1 || parked[0].Index != 2 {
+		t.Fatalf("应当只给「新文件」排一步挪动，实际是 %v", parked)
+	}
+	// 让开的位置是网格上的空格子：没有图标占着，也不是谁的目的地。
+	if x, y := parked[0].X, parked[0].Y; (x-grid.OriginX)%grid.SpacingX != 0 || (y-grid.OriginY)%grid.SpacingY != 0 || x < 0 || y < 0 {
+		t.Errorf("让开的位置 (%d,%d) 不在网格上", x, y)
+	}
+	for _, at := range append(append([]DesktopIcon(nil), icons...), DesktopIcon{X: 22, Y: 2}, DesktopIcon{X: 98, Y: 2}) {
+		if fenceRectsOverlap(parked[0].X, parked[0].Y, grid.SpacingX, grid.SpacingY, at.X, at.Y, grid.SpacingX, grid.SpacingY) {
+			t.Errorf("让开的位置 (%d,%d) 和 (%d,%d) 重叠", parked[0].X, parked[0].Y, at.X, at.Y)
+		}
+	}
+	// 先让路，再回原位；没有一步是硬挪。
+	plan := planFenceMoves(icons, append(moves, parked...), grid)
+	if plan.Forced != 0 || len(plan.Moves) != 2 || plan.Moves[0].Index != 2 || plan.Moves[1].Index != 0 {
+		t.Fatalf("排出来的顺序不对：%+v", plan)
+	}
+	if at, crowded := simulateFencePlan(t, icons, plan, grid); crowded != 0 || at[0].X != 22 || at[0].Y != 2 || at[2].X != parked[0].X || at[2].Y != parked[0].Y {
+		t.Errorf("执行之后：挤到 %d 次，位置 %v", crowded, at)
+	}
+	// 没人挡路时什么都不用排；不知道格子多大时也不排。
+	if parked := parkFenceBlockers(icons[:2], moves, grid); len(parked) != 0 {
+		t.Errorf("没人挡路却排了 %v", parked)
+	}
+	if parked := parkFenceBlockers(icons, moves, FenceGrid{}); len(parked) != 0 {
+		t.Errorf("不知道格子多大却排了 %v", parked)
+	}
+	// 整理之后桌面上挤得满满当当、找不出空位时，只好不排（后面的硬挪照旧，不会卡死）。
+	full := []DesktopIcon{}
+	for n := 0; n < 12; n++ {
+		full = append(full, DesktopIcon{Index: n, X: 22 + (n%4)*76, Y: 2 + (n/4)*84})
+	}
+	grid.Width, grid.Height = 22+4*76, 2+3*84
+	// #11 待在 (250,170) 不动，#0 的目的地正是那里。
+	if parked := parkFenceBlockers(full, []FenceMove{{Index: 0, X: 250, Y: 170}}, grid); len(parked) != 0 {
+		t.Errorf("没有空位时不该排让路：%v", parked)
+	}
+}
+
+// countFenceStrays：整理完都在自己那个格子里；新存到桌面上的、被拖出格子的、放错了格子的都算掉在外面。
+func TestCountFenceStrays(t *testing.T) {
+	grid := FenceGrid{SpacingX: 76, SpacingY: 84, OriginX: 22, OriginY: 2, Width: 1280, Height: 704}
+	icons := []DesktopIcon{
+		{Index: 0, Name: "甲", Kind: "shortcut", X: 300, Y: 300},
+		{Index: 1, Name: "乙", Kind: "shortcut", X: 98, Y: 2},
+		{Index: 2, Name: "文件夹", Kind: "folder", X: 500, Y: 400},
+	}
+	layout := layoutDesktopFences(icons, grid, 5)
+	for i, move := range layout.Moves {
+		icons[i].X, icons[i].Y = move.X, move.Y
+	}
+	if stray := countFenceStrays(layout.Specs, icons, grid); stray != 0 {
+		t.Errorf("刚整理完却有 %d 个掉在外面", stray)
+	}
+	// 整理之后新存到桌面上的文件。
+	newcomer := append(append([]DesktopIcon(nil), icons...), DesktopIcon{Index: 3, Name: "新文件", Kind: "file", X: 22, Y: 600})
+	if stray := countFenceStrays(layout.Specs, newcomer, grid); stray != 1 {
+		t.Errorf("新文件不在格子里，应当算 1 个，得到 %d", stray)
+	}
+	// 快捷方式被拖进了文件夹的格子：在格子里，但在别人的格子里。
+	misplaced := append([]DesktopIcon(nil), icons...)
+	misplaced[0].X, misplaced[0].Y = icons[2].X+76, icons[2].Y
+	if stray := countFenceStrays(layout.Specs, misplaced, grid); stray != 1 {
+		t.Errorf("放错了格子的应当算 1 个，得到 %d", stray)
+	}
+	if stray := countFenceStrays(nil, icons, grid); stray != len(icons) {
+		t.Errorf("没有格子时每个图标都算掉在外面")
+	}
+}

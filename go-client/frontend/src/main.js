@@ -60,6 +60,14 @@ import {
   CornerUpLeft,
   ExternalLink,
   PanelBottom,
+  // 一直在用、却没登记进图标表（画不出来）的三个：分类「上移」、表格「上一页」、关于页「退出程序」。
+  ChevronUp,
+  ChevronLeft,
+  Power,
+  // v1.8.0：桌面页的「查看桌面」、扫描结果里的分类、帮助浮层。
+  MonitorDown,
+  Tags,
+  HelpCircle,
   createIcons,
 } from "lucide";
 import { ClipboardSetText, EventsOn, OnFileDrop, WindowHide, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
@@ -117,6 +125,7 @@ import {
   OpenConfigDir,
   OpenLogsDir,
   OpenURL,
+  PeekDesktop,
   OpenPath,
   RunCommand,
   SearchFiles,
@@ -222,15 +231,27 @@ const ACTION_ICONS = {
   CornerUpLeft,
   ExternalLink,
   PanelBottom,
+  ChevronUp,
+  ChevronLeft,
+  Power,
+  MonitorDown,
+  Tags,
+  HelpCircle,
 };
 
+// 顶层的三个入口：主页（启动器）、桌面（桌面格子，v1.8.0 从设置里搬出来）、设置。
+const DESKTOP_VIEW = "desktop";
+
+// 设置里的各页。桌面格子和鼠标边角原来是挤在同一页的（「桌面与鼠标」），现在桌面格子升成顶层页面，
+// 鼠标边角自己一页；原来那页「快捷页」拆成「常规」（程序自己的行为、外观、热键）和「快捷方式」（管理表）；
+// 「生成路径」并进了扫描程序（它只服务于那一页的「生成快捷方式」）。
 const SETTINGS_VIEWS = [
-  ["settings", "快捷页", "layout-grid"],
+  ["settings", "常规", "settings"],
+  ["library", "快捷方式", "layout-grid"],
+  ["corners", "鼠标边角", "mouse-pointer-2"],
   ["scan", "扫描程序", "scan-search"],
-  ["output", "生成路径", "file-output"],
   ["dedup", "清理去重", "copy-check"],
   ["rules", "扫描规则", "sliders-horizontal"],
-  ["desktop", "桌面与鼠标", "monitor"],
   ["ai", "AI 模型", "bot"],
   ["data", "数据管理", "database"],
   ["about", "关于", "info"],
@@ -260,9 +281,17 @@ const state = {
   error: "",
   activeIndex: -1,
   loading: false,
-  // 「桌面与鼠标」页：桌面格子的现状（后端 GetDesktopFenceState），和整理 / 恢复过程中的进度。
+  // 桌面格子的现状（后端 GetDesktopFenceState），和整理 / 恢复过程中的进度。
   fence: null,
   fenceBusy: null,
+  // 桌面格子：读没读过桌面（主页上的卡片要靠它）、上次读的时刻、展开着的格子。fenceBannerHidden 是这次运行里临时藏掉主页上的卡片。
+  fenceLoaded: false,
+  fenceLoadedAt: 0,
+  rulesDraft: null,
+  // 「快捷方式」页那张表的全量列表（启动页上的列表是筛过、搜过的）。
+  libraryRows: null,
+  fenceGroupState: {},
+  fenceBannerHidden: false,
   corner: null,
   // 「关于」页的更新：status 是 idle / checking / available / current / staged / downloading / installing / error。
   update: { status: "idle", info: null, progress: null, message: "", current: "", staged: false, autoCheck: true, checkedOnce: false },
@@ -501,6 +530,20 @@ function searchBoxMarkup() {
     </div>`;
 }
 
+// 标题栏左侧、紧跟品牌的两个入口：桌面格子（v1.8.0 从设置深处搬上来）和设置。主页本身就是品牌按钮。
+// 在哪一页，哪一枚就亮着；搜索框仍居中，不被这两枚按钮挤动（它们在左边那一栏里）。
+function titlebarSections() {
+  const section = (view, icon, label, active) => `
+    <button class="titlebar-btn titlebar-section${view === "settings" ? " titlebar-settings" : ""}" data-view="${view}" title="${label}" aria-label="${label}" aria-current="${active ? "page" : "false"}"><i data-lucide="${icon}"></i></button>`;
+  const inSettings = isSettingsView(state.view);
+  return `${section(DESKTOP_VIEW, "grid-3x3", "桌面格子", state.view === DESKTOP_VIEW)}${section("settings", "settings", inSettings ? "设置首页" : "设置", inSettings)}`;
+}
+
+// isSettingsView 报告一个视图是不是设置中心里的一页（左边有导航栏的那些）。
+function isSettingsView(view) {
+  return SETTINGS_VIEWS.some(([id]) => id === view);
+}
+
 // 品牌标识：两个 G 互扣的字母标，内联成 SVG（几何见 build/brand-logo/）。
 // 同一页里可能出现多份（标题栏 + 关于页），而重绘还会再来一遍，所以渐变的 id 每次都换成唯一的。
 let brandLogoCount = 0;
@@ -513,6 +556,8 @@ function brandLogo(variant = "ui", className = "") {
 }
 
 function renderShell() {
+  // 当前在哪一页挂在 #app 的类名上（view-quick / view-scan …）：各页的专属样式（比如扫描页撑满窗口、结果列表自己滚动）靠它。
+  app.className = `view-${state.view}`;
   app.innerHTML = `
     <header class="titlebar">
       <div class="titlebar-left">
@@ -520,14 +565,15 @@ function renderShell() {
           ${brandLogo("ui", "brand-glyph")}
           <span class="brand-name">GGDesk</span>
         </button>
+        ${titlebarSections()}
         ${state.alwaysOnTop ? `<span class="titlebar-flag" title="窗口置顶中"><i data-lucide="pin"></i></span>` : ""}
       </div>
       ${state.view === "quick" ? `<div class="titlebar-center">${searchBoxMarkup()}</div>` : ""}
       <div class="titlebar-right">
-        <button class="titlebar-btn titlebar-settings" id="toggleTheme" title="${state.themeSetting === "system" ? "外观跟随系统（点击切换为手动）" : "切换深浅色"}" aria-label="切换深浅色"><i data-lucide="${state.themeSetting === "system" ? "monitor" : state.theme === "dark" ? "sun" : "moon"}"></i></button>
+        <button class="titlebar-btn" id="toggleTheme" title="${state.themeSetting === "system" ? "外观跟随系统（点击切换为手动）" : "切换深浅色"}" aria-label="切换深浅色"><i data-lucide="${state.themeSetting === "system" ? "monitor" : state.theme === "dark" ? "sun" : "moon"}"></i></button>
         ${state.view === "quick"
-          ? `<button class="titlebar-btn titlebar-settings" data-view="settings" title="设置" aria-label="设置"><i data-lucide="settings"></i></button>`
-          : `<button class="titlebar-btn titlebar-settings" data-view="quick" title="返回主页" aria-label="返回主页"><i data-lucide="arrow-left"></i></button>`}
+          ? ""
+          : `<button class="titlebar-btn" data-view="quick" title="返回主页" aria-label="返回主页"><i data-lucide="arrow-left"></i></button>`}
         <span class="titlebar-divider"></span>
         <button class="titlebar-btn win-ctrl" data-window="min" title="${state.minimizeAction === "tray" ? "最小化到托盘" : "最小化"}" aria-label="${state.minimizeAction === "tray" ? "最小化到托盘" : "最小化"}"><i data-lucide="minus"></i></button>
         <button class="titlebar-btn win-ctrl" data-window="max" title="最大化" aria-label="最大化"><i data-lucide="maximize-2"></i></button>
@@ -535,7 +581,7 @@ function renderShell() {
       </div>
     </header>
     <div class="body">
-      <main class="main ${state.view === "quick" ? "main-quick" : "main-settings"}">
+      <main class="main ${state.view === "quick" ? "main-quick" : "main-settings"} view-${state.view}">
         <div id="view"></div>
       </main>
     </div>
@@ -575,6 +621,12 @@ function renderShell() {
     window.addEventListener("blur", syncHotkeyPause);
     window.addEventListener("focus", syncHotkeyPause);
     app.addEventListener("dblclick", handleTitlebarDoubleClick);
+    // 桌面页上展开着的格子记下来，重画之后还展开着（toggle 事件不冒泡，只能捕获阶段听）。
+    app.addEventListener("toggle", (event) => {
+      const group = event.target;
+      if (!group.matches?.(".fence-group[data-fence-group]")) return;
+      state.fenceGroupState[group.dataset.fenceGroup] = event.newState === "open";
+    }, true);
     // 挂在 document 上：焦点落在 body 上（没有任何可聚焦元素）时，打字也要能触发输入即搜。
     document.addEventListener("keydown", handleKeyDown);
     app.addEventListener("error", handleImageError, true);
@@ -651,9 +703,11 @@ async function refreshAll() {
   // 数据可能已变，批量选择里的旧 ID 直接作废。
   state.rowSelection.clear();
   try {
-    await Promise.all([loadOverview(), loadCategories(), loadSettings(), loadAutoStart(), loadSystemCommands(), loadWebSearches()]);
+    await Promise.all([loadOverview(), loadCategories(), loadSettings(), loadAutoStart(), loadSystemCommands(), loadWebSearches(), ensureFenceState()]);
     await loadShortcuts();
     state.outputPath ||= state.settings?.settings?.output_path || "";
+    // 表读过了就一直跟着数据走，增删改之后回到「快捷方式」页看到的才是最新的。
+    if (state.libraryRows) await loadLibraryRows();
   } catch (error) {
     state.error = readableError(error);
   }
@@ -831,11 +885,14 @@ function render() {
     view.innerHTML = errorView(state.error);
   } else if (state.view === "quick") {
     view.innerHTML = quickView();
+  } else if (state.view === DESKTOP_VIEW) {
+    view.innerHTML = desktopView();
   } else {
     view.innerHTML = settingsHub();
   }
   renderToast();
   drawActionIcons();
+  if (state.view === "scan") scheduleScanIcons();
   if (state.view === "quick" && !state.error) {
     observeShortcutIcons(state.shortcutRequest);
     // 整页重绘会把透镜连同旧网格一起丢掉，这里重新挂回新网格。
@@ -872,24 +929,26 @@ function settingsHub() {
 }
 
 function settingsContent() {
+  if (state.view === "library") return shortcutLibraryView();
+  if (state.view === "corners") return cornersView();
   if (state.view === "scan") return scanView();
-  if (state.view === "output") return outputView();
   if (state.view === "dedup") return dedupView();
   if (state.view === "rules") return rulesView();
   if (state.view === "ai") return aiView();
   if (state.view === "data") return dataView();
-  if (state.view === "desktop") return desktopView();
   if (state.view === "about") return aboutView();
-  return shortcutSettingsView();
+  return generalSettingsView();
 }
 
-function header(title, subtitle = "") {
+// 页眉：标题和一句话说明；actions 是右边的按钮（已经拼好的标签）。
+function header(title, subtitle = "", actions = "") {
   return `
     <header class="page-header">
       <div>
         <h1>${esc(title)}</h1>
         ${subtitle ? `<p>${esc(subtitle)}</p>` : ""}
       </div>
+      ${actions ? `<div class="page-header-actions">${actions}</div>` : ""}
     </header>
   `;
 }
@@ -956,7 +1015,7 @@ const FILE_SEARCH_RETRY_MS = 60000;
 // 搜索网址里的占位符：{q}（也认 {query}、{searchTerms}、%s）。
 const SEARCH_PLACEHOLDER = /\{q\}|\{query\}|\{searchterms\}|%s/i;
 // 没有图标资源的直达结果画一个固定的符号。
-const QUICK_SYMBOLS = { calc: "calculator", unit: "ruler", run: "terminal", keyword: "search", url: "globe", search: "search" };
+const QUICK_SYMBOLS = { calc: "calculator", unit: "ruler", run: "terminal", keyword: "search", url: "globe", search: "search", app: "grid-3x3" };
 
 function shortcutRow(item, index) {
   const cacheKey = iconKey(item);
@@ -965,9 +1024,11 @@ function shortcutRow(item, index) {
   const term = item.matchTerm === undefined ? state.query : item.matchTerm;
   // 没有图标资源的直达结果（计算结果 / 换算 / 命令 / 联网搜索 / 提示条）画一个固定的符号，也不能拖动排序。
   if (item.quick && !item.exePath) {
-    return `${divider}<article class="launcher-result is-quick${item.quick.kind === "note" ? " is-note" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(item.tooltip || item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0">
+    // 提示条（is-note）横跨整行；其余的直达结果是横着的一条（is-action）：图标、动作、回车会发生什么。
+    return `${divider}<article class="launcher-result is-quick${item.quick.kind === "note" ? " is-note" : " is-action"}" data-id="${item.id}" data-index="${index}" title="${esc(item.tooltip || item.name)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0">
       <div class="app-icon tone-cyan quick-icon quick-${esc(item.quick.kind)}"><i data-lucide="${item.symbol || QUICK_SYMBOLS[item.quick.kind] || "search"}"></i></div>
       <span class="launcher-name">${term ? highlight(item.name, term, item.splitWords) : esc(item.name)}</span>
+      ${item.detail ? `<span class="launcher-detail">${esc(item.detail)}</span>` : ""}
     </article>
   `;
   }
@@ -1001,15 +1062,15 @@ function directActions(query) {
   const quick = [];
   const result = evaluateExpression(query);
   if (result !== null) {
-    quick.push({ id: QUICK_CALC, name: `= ${withThousands(result)}`, quick: { kind: "calc", value: result } });
+    quick.push({ id: QUICK_CALC, name: `= ${withThousands(result)}`, detail: "回车复制结果", quick: { kind: "calc", value: result } });
   }
   const conversion = convertUnits(query);
   if (conversion) {
-    quick.push({ id: QUICK_UNIT, name: conversion.label, quick: { kind: "unit", value: conversion.copy } });
+    quick.push({ id: QUICK_UNIT, name: conversion.label, detail: "回车复制结果", quick: { kind: "unit", value: conversion.copy } });
   }
   const command = commandFromQuery(query);
   if (command) {
-    quick.push({ id: QUICK_RUN, name: command, tooltip: `在命令提示符里运行（执行完窗口不关）：${command}`, quick: { kind: "run", value: command } });
+    quick.push({ id: QUICK_RUN, name: command, detail: "回车在命令提示符里运行（执行完窗口不关）", tooltip: `在命令提示符里运行（执行完窗口不关）：${command}`, quick: { kind: "run", value: command } });
   }
   const search = webSearchFor(query);
   if (search) {
@@ -1017,6 +1078,7 @@ function directActions(query) {
     quick.push({
       id: keywordTileId(search.entry.id),
       name: `在${search.entry.name}搜索“${search.rest}”`,
+      detail: `回车去${search.entry.name}搜`,
       tooltip: url,
       matchTerm: search.rest,
       quick: { kind: "keyword", value: url, engine: search.entry.name },
@@ -1037,20 +1099,22 @@ function withQuickActions(items, mode = searchMode(state.query), files = null) {
   const query = state.query.trim();
   if (!query) return items;
   const quick = directActions(query);
+  // GGDesk 自己的动作（整理桌面……）排在最前面，但不算「已有直达结果」：本地搜不到时，联网搜索的出口照样要给。
+  const appActions = appActionsFor(query);
   if (mode.name === "command") {
-    return quick.length ? [...quick, ...items] : [noteTile("接着输入要在命令提示符里运行的命令，比如 > ipconfig /all", "terminal")];
+    return quick.length ? [...appActions, ...quick, ...items] : [...appActions, noteTile("接着输入要在命令提示符里运行的命令，比如 > ipconfig /all", "terminal")];
   }
-  if (quick.length) return [...quick, ...items];
+  if (quick.length) return [...appActions, ...quick, ...items];
   if (mode.name === "files" || mode.name === "windows") return files?.items || [];
   if (!items.length) {
     const rest = [];
     if (looksLikeWebURL(query)) {
-      rest.push({ id: QUICK_URL, name: `打开 ${query}`, quick: { kind: "url", value: webAddress(query) } });
+      rest.push({ id: QUICK_URL, name: `打开 ${query}`, detail: "回车用浏览器打开", quick: { kind: "url", value: webAddress(query) } });
     }
-    rest.push({ id: QUICK_SEARCH, name: `在${searchEngineName(state.searchEngine)}搜索“${query}”`, quick: { kind: "search", value: searchURL(state.searchEngine, query) } });
-    return [...rest, ...(files?.items || [])];
+    rest.push({ id: QUICK_SEARCH, name: `在${searchEngineName(state.searchEngine)}搜索“${query}”`, detail: `回车去${searchEngineName(state.searchEngine)}搜`, quick: { kind: "search", value: searchURL(state.searchEngine, query) } });
+    return [...appActions, ...rest, ...(files?.items || [])];
   }
-  return items;
+  return [...appActions, ...items];
 }
 
 // noteTile 是结果区里的一行提示（文件搜索不可用、没有匹配的窗口）：横跨整行，点了没有反应。
@@ -1066,6 +1130,10 @@ async function runQuickAction(item) {
     if (quick.kind === "calc" || quick.kind === "unit") {
       const copied = await ClipboardSetText(quick.value);
       showToast(copied ? `已复制 ${quick.value}` : "写入剪贴板失败", copied ? "success" : "error");
+      return;
+    }
+    if (quick.kind === "app") {
+      await runAppAction(quick.action);
       return;
     }
     if (quick.kind === "run") {
@@ -1114,6 +1182,8 @@ function renderQuickMenu(menu, item) {
     rows.push(contextMenuButton("quick-copy", "copy", "复制命令"));
   } else if (quick.kind === "calc" || quick.kind === "unit") {
     rows.push(contextMenuButton("quick-copy", "copy", "复制结果"));
+  } else if (quick.kind === "app") {
+    rows.push(contextMenuButton("quick-open", "play", "执行"));
   }
   if (!rows.length) return;
   menu.dataset.mode = "quick";
@@ -1252,9 +1322,10 @@ function shortcutResultsMarkup() {
   // 搜索或筛选时给出计数反馈 + 一键清除；空态提示里不再重复。
   const counting = (state.query || state.selectedCategory !== "全部")
     && state.shortcuts.length ? `<div class="results-count" role="status">${state.query ? `“${esc(state.query)}” · ` : ""}${state.selectedCategory === "全部" ? "" : `${esc(state.selectedCategory)} · `}${state.shortcuts.length} 个结果<button type="button" class="results-clear" id="resetFilters" title="清除搜索与筛选"><i data-lucide="x"></i><span>清除</span></button></div>` : "";
+  const banner = fenceBannerMarkup();
   const sections = state.sections || [];
   if (!sections.length) {
-    return counting + (state.shortcuts.map(shortcutRow).join("") || noResults());
+    return banner + counting + (state.shortcuts.map(shortcutRow).join("") || noResults());
   }
   // 只有一个分区时不画分隔条，避免满屏标签。
   const labelled = sections.length > 1;
@@ -1267,7 +1338,7 @@ function shortcutResultsMarkup() {
       cursor += 1;
     }
   }
-  return counting + (parts.join("") || noResults());
+  return banner + counting + (parts.join("") || noResults());
 }
 
 // arrangeSections 把列表排成「最近使用 / 已固定 / 其他」三段。
@@ -1299,127 +1370,168 @@ function loadingRows() {
 
 function noResults() {
   if (!state.shortcuts.length && !state.query && state.selectedCategory === "全部") {
-    return `<div class="empty empty-welcome"><div class="empty-symbol"><i data-lucide="layout-grid"></i></div><strong>还没有快捷方式</strong><span>从设置中的扫描程序添加应用</span><button class="ghost" data-settings-view="scan"><i data-lucide="scan-search"></i><span>开始扫描</span></button><button class="ghost" id="empty-manual-add"><i data-lucide="plus"></i><span>手动添加</span></button><button class="ghost" id="empty-system-add"><i data-lucide="settings"></i><span>添加系统命令</span></button></div>`;
+    return `<div class="empty empty-welcome"><div class="empty-symbol"><i data-lucide="layout-grid"></i></div><strong>还没有快捷方式</strong><span>扫描这台电脑上的应用，挑要的加进来；或者把 exe / lnk 直接拖进窗口</span><button class="ghost" data-settings-view="scan"><i data-lucide="scan-search"></i><span>开始扫描</span></button><button class="ghost" id="empty-manual-add"><i data-lucide="plus"></i><span>手动添加</span></button><button class="ghost" id="empty-system-add"><i data-lucide="settings"></i><span>添加系统命令</span></button></div>`;
   }
   return `<div class="empty empty-search"><div class="empty-symbol"><i data-lucide="search"></i></div><strong>没有找到匹配项</strong><span>${state.query ? "换个名字试试；中文名可直接打拼音（如 wx 找微信），也可点击搜索框用输入法输入" : "试试其他名称，或清空筛选条件"}</span><button class="ghost" id="resetFilters"><i data-lucide="refresh-cw"></i><span>清除筛选</span></button></div>`;
 }
 
-function shortcutSettingsView() {
-  const categories = state.categories.filter((item) => item !== "全部");
+// 「常规」：GGDesk 自己怎么启动、长什么样、怎么搜、热键是什么。四块卡片分两栏，高度彼此差不多；
+// 以前这十五项是一条长表单，右半边空着一大块。
+function generalSettingsView() {
   return `
-    ${header("快捷页设置", "把启动页留给应用，把整理动作放在这里。")}
-    <section class="settings-grid">
-      <div class="panel">
-        <div class="panel-heading"><span class="panel-icon"><i data-lucide="layout-grid"></i></span><div><h2>显示与行为</h2><p>调整首页的密度和默认顺序。</p></div></div>
-        <div class="stack">
-          <label>默认排序
-            <select id="settingSort">
-              <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
-              <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
-              <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
-              <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
-            </select>
-          </label>
-          <label>启动
-            <select id="settingStartMode">
-              <option value="normal" ${state.settings?.settings?.start_minimized !== "true" ? "selected" : ""}>显示主窗口</option>
-              <option value="minimized" ${state.settings?.settings?.start_minimized === "true" ? "selected" : ""}>后台待命（热键或托盘图标唤出）</option>
-            </select>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="登录 Windows 后自动运行 GGDesk">
-            <input id="settingAutostart" type="checkbox" ${state.autostart ? "checked" : ""}> <span>开机自动启动</span>
-          </label>
-          <label>图标大小
-            <span class="range-line"><input id="settingIconSize" type="range" min="36" max="64" step="2" value="${state.iconSize}"><output id="iconSizeValue">${state.iconSize}px</output></span>
-          </label>
-          <label>外观
-            <select id="settingTheme">
-              <option value="light" ${state.themeSetting === "light" ? "selected" : ""}>浅色玻璃</option>
-              <option value="dark" ${state.themeSetting === "dark" ? "selected" : ""}>深色玻璃</option>
-              <option value="system" ${state.themeSetting === "system" ? "selected" : ""}>跟随系统</option>
-            </select>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="切到其他窗口时自动收起，热键或托盘图标唤回">
-            <input id="settingHideOnBlur" type="checkbox" ${state.hideOnBlur ? "checked" : ""}> <span>失焦时自动隐藏窗口</span>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="GGDesk 始终显示在其他窗口之上">
-            <input id="settingAlwaysOnTop" type="checkbox" ${state.alwaysOnTop ? "checked" : ""}> <span>窗口置顶</span>
-          </label>
-          <label>关闭按钮行为
-            <select id="settingCloseAction">
-              <option value="exit" ${state.closeAction === "exit" ? "selected" : ""}>退出程序</option>
-              <option value="hide" ${state.closeAction === "hide" ? "selected" : ""}>最小化到托盘</option>
-            </select>
-            <small class="field-hint" id="closeActionHint">${closeActionHintText()}</small>
-          </label>
-          <label title="最小化按钮把窗口收到哪里">最小化按钮
-            <select id="settingMinimizeAction">
-              <option value="taskbar" ${state.minimizeAction === "taskbar" ? "selected" : ""}>缩到任务栏</option>
-              <option value="tray" ${state.minimizeAction === "tray" ? "selected" : ""}>收进托盘</option>
-            </select>
-          </label>
-          <label title="热键或托盘图标把窗口叫出来时，它落在哪块屏幕">唤出位置
-            <select id="settingPopupPosition">
-              <option value="remember" ${state.popupPosition === "remember" ? "selected" : ""}>上次的位置</option>
-              <option value="cursor" ${state.popupPosition === "cursor" ? "selected" : ""}>鼠标所在屏幕的正中</option>
-              <option value="center" ${state.popupPosition === "center" ? "selected" : ""}>主屏幕的正中</option>
-            </select>
-            <small class="field-hint" id="popupPositionHint">${popupPositionHintText()}</small>
-          </label>
-          <label title="搜索框里没有匹配项时，用哪个引擎联网搜索">联网搜索引擎
-            <select id="settingSearchEngine">
-              ${SEARCH_ENGINES.map((engine) => `<option value="${engine.id}" ${state.searchEngine === engine.id ? "selected" : ""}>${engine.name}</option>`).join("")}
-            </select>
-            <small class="field-hint">本地搜不到时，结果区会出现「用这个引擎搜索」；直接输入网址回车即打开，输入算式直接出结果。</small>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="启动一个已经开着窗口的程序时，切到它的窗口，不再开第二个">
-            <input id="settingFocusRunning" type="checkbox" ${state.focusRunning ? "checked" : ""}> <span>已运行时切到它的窗口</span>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="启动页只显示图标，不显示名称（名称仍在悬停提示里）">
-            <input id="settingHideLabels" type="checkbox" ${state.hideLabels ? "checked" : ""}> <span>只显示图标，不显示名称</span>
-          </label>
-          <label>全局热键
-            <input id="settingHotkey" value="${esc(state.settings?.settings?.hotkey || "Ctrl+Alt+G")}" placeholder="Ctrl+Alt+G" autocomplete="off" spellcheck="false">
-            <small class="field-hint" id="hotkeyHint">${hotkeyHintText()}</small>
-          </label>
-          <label class="checkline rule-toggle setting-toggle" title="停用后这个组合键不再唤出 GGDesk；窗口在后台时可以点托盘图标唤回">
-            <input id="settingHotkeyEnabled" type="checkbox" ${state.hotkeyEnabled ? "checked" : ""}> <span>启用全局热键</span>
-          </label>
-        </div>
+    ${header("常规", "GGDesk 自己怎么启动、长什么样、怎么搜。")}
+    <div class="settings-columns">
+      <div class="settings-col">
+        <section class="panel">
+          <div class="panel-heading"><span class="panel-icon"><i data-lucide="app-window"></i></span><div><h2>启动与窗口</h2><p>什么时候出现，关掉以后去哪儿。</p></div></div>
+          <div class="stack">
+            <label>启动
+              <select id="settingStartMode">
+                <option value="normal" ${state.settings?.settings?.start_minimized !== "true" ? "selected" : ""}>显示主窗口</option>
+                <option value="minimized" ${state.settings?.settings?.start_minimized === "true" ? "selected" : ""}>后台待命（热键或托盘图标唤出）</option>
+              </select>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="登录 Windows 后自动运行 GGDesk">
+              <input id="settingAutostart" type="checkbox" ${state.autostart ? "checked" : ""}> <span>开机自动启动</span>
+            </label>
+            <label>关闭按钮行为
+              <select id="settingCloseAction">
+                <option value="exit" ${state.closeAction === "exit" ? "selected" : ""}>退出程序</option>
+                <option value="hide" ${state.closeAction === "hide" ? "selected" : ""}>收进托盘</option>
+              </select>
+              <small class="field-hint" id="closeActionHint">${closeActionHintText()}</small>
+            </label>
+            <label title="最小化按钮把窗口收到哪里">最小化按钮
+              <select id="settingMinimizeAction">
+                <option value="taskbar" ${state.minimizeAction === "taskbar" ? "selected" : ""}>缩到任务栏</option>
+                <option value="tray" ${state.minimizeAction === "tray" ? "selected" : ""}>收进托盘</option>
+              </select>
+            </label>
+            <label title="热键或托盘图标把窗口叫出来时，它落在哪块屏幕">唤出位置
+              <select id="settingPopupPosition">
+                <option value="remember" ${state.popupPosition === "remember" ? "selected" : ""}>上次的位置</option>
+                <option value="cursor" ${state.popupPosition === "cursor" ? "selected" : ""}>鼠标所在屏幕的正中</option>
+                <option value="center" ${state.popupPosition === "center" ? "selected" : ""}>主屏幕的正中</option>
+              </select>
+              <small class="field-hint" id="popupPositionHint">${popupPositionHintText()}</small>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="切到其他窗口时自动收起，热键或托盘图标唤回">
+              <input id="settingHideOnBlur" type="checkbox" ${state.hideOnBlur ? "checked" : ""}> <span>失焦时自动隐藏窗口</span>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="GGDesk 始终显示在其他窗口之上">
+              <input id="settingAlwaysOnTop" type="checkbox" ${state.alwaysOnTop ? "checked" : ""}> <span>窗口置顶</span>
+            </label>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-heading"><span class="panel-icon"><i data-lucide="keyboard"></i></span><div><h2>热键</h2><p>在任何程序里按下就能把 GGDesk 叫出来。</p></div></div>
+          <div class="stack">
+            <label>全局热键
+              <input id="settingHotkey" value="${esc(state.settings?.settings?.hotkey || "Ctrl+Alt+G")}" placeholder="Ctrl+Alt+G" autocomplete="off" spellcheck="false">
+              <small class="field-hint" id="hotkeyHint">${hotkeyHintText()}</small>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="停用后这个组合键不再唤出 GGDesk；窗口在后台时可以点托盘图标唤回">
+              <input id="settingHotkeyEnabled" type="checkbox" ${state.hotkeyEnabled ? "checked" : ""}> <span>启用全局热键</span>
+            </label>
+          </div>
+        </section>
       </div>
-      <div class="panel">
-        <div class="panel-heading"><span class="panel-icon"><i data-lucide="tag"></i></span><div><h2>分类管理</h2><p>用分类把常用工具分成清晰的工作区。</p></div></div>
-        <div class="stack">
-          <label>选择分类
-            <select id="categoryManage" title="${(() => {
-              const current = categories[0] || "默认";
-              const count = state.categoryCounts?.[current] ?? 0;
-              return `${current} · ${count} 个快捷方式`;
-            })()}">${options(categories, categories[0] || "默认")}</select>
-            <small class="field-hint" id="categoryManageHint"></small>
-          </label>
-          <div class="button-row">
-            <button class="ghost compact" data-category-move="-1" title="上移"><i data-lucide="chevron-up"></i><span>上移</span></button>
-            <button class="ghost compact" data-category-move="1" title="下移"><i data-lucide="chevron-down"></i><span>下移</span></button>
+      <div class="settings-col">
+        <section class="panel">
+          <div class="panel-heading"><span class="panel-icon"><i data-lucide="palette"></i></span><div><h2>外观</h2><p>启动页的密度和默认顺序。</p></div></div>
+          <div class="stack">
+            <label>外观
+              <select id="settingTheme">
+                <option value="light" ${state.themeSetting === "light" ? "selected" : ""}>浅色玻璃</option>
+                <option value="dark" ${state.themeSetting === "dark" ? "selected" : ""}>深色玻璃</option>
+                <option value="system" ${state.themeSetting === "system" ? "selected" : ""}>跟随系统</option>
+              </select>
+            </label>
+            <label>图标大小
+              <span class="range-line"><input id="settingIconSize" type="range" min="36" max="64" step="2" value="${state.iconSize}"><output id="iconSizeValue">${state.iconSize}px</output></span>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="启动页只显示图标，不显示名称（名称仍在悬停提示里）">
+              <input id="settingHideLabels" type="checkbox" ${state.hideLabels ? "checked" : ""}> <span>只显示图标，不显示名称</span>
+            </label>
+            <label>默认排序
+              <select id="settingSort">
+                <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
+                <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
+                <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
+                <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
+              </select>
+            </label>
           </div>
-          <input id="categoryName" maxlength="40" placeholder="输入分类名称">
-          <div class="button-row">
-            <button class="primary" id="createCategory"><i data-lucide="plus"></i><span>新增</span></button>
-            <button class="ghost" id="renameCategory"><i data-lucide="pencil"></i><span>重命名</span></button>
-            <button class="danger" id="deleteCategory"><i data-lucide="trash-2"></i><span>删除</span></button>
+        </section>
+        <section class="panel">
+          <div class="panel-heading"><span class="panel-icon"><i data-lucide="search"></i></span><div><h2>搜索</h2><p>搜索框里直接出结果的那几件事。</p></div></div>
+          <div class="stack">
+            <label title="搜索框里没有匹配项时，用哪个引擎联网搜索">联网搜索引擎
+              <select id="settingSearchEngine">
+                ${SEARCH_ENGINES.map((engine) => `<option value="${engine.id}" ${state.searchEngine === engine.id ? "selected" : ""}>${engine.name}</option>`).join("")}
+              </select>
+              <small class="field-hint">本地搜不到时，结果区会出现「用这个引擎搜索」；直接输入网址回车即打开，输入算式直接出结果。</small>
+            </label>
+            <label class="checkline rule-toggle setting-toggle" title="启动一个已经开着窗口的程序时，切到它的窗口，不再开第二个">
+              <input id="settingFocusRunning" type="checkbox" ${state.focusRunning ? "checked" : ""}> <span>已运行时切到它的窗口</span>
+            </label>
           </div>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+// 「快捷方式」：启动页里的每一条都在这张表里。表永远是全量的——启动页上正筛着哪个分类、搜着什么词，不影响这里。
+function shortcutLibraryView() {
+  const categories = state.categories.filter((item) => item !== "全部");
+  const total = (state.libraryRows || []).length;
+  return `
+    ${header("快捷方式", `启动页里的每一条都在这张表里，一共 ${total} 条：改分类、批量整理。`)}
+    <section class="panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="tag"></i></span><div><h2>分类</h2><p>用分类把常用工具分成清晰的工作区；分类条上的顺序就是这里的顺序。</p></div></div>
+      <div class="category-editor">
+        <label class="category-editor-pick">分类
+          <select id="categoryManage" title="${(() => {
+            const current = categories[0] || "默认";
+            const count = state.categoryCounts?.[current] ?? 0;
+            return `${current} · ${count} 个快捷方式`;
+          })()}">${options(categories, categories[0] || "默认")}</select>
+          <small class="field-hint" id="categoryManageHint"></small>
+        </label>
+        <div class="button-row">
+          <button class="ghost compact" data-category-move="-1" title="上移"><i data-lucide="chevron-up"></i><span>上移</span></button>
+          <button class="ghost compact" data-category-move="1" title="下移"><i data-lucide="chevron-down"></i><span>下移</span></button>
+        </div>
+        <label class="category-editor-name">新名字
+          <input id="categoryName" maxlength="40" placeholder="输入分类名称" autocomplete="off">
+        </label>
+        <div class="button-row">
+          <button class="primary" id="createCategory"><i data-lucide="plus"></i><span>新增</span></button>
+          <button class="ghost" id="renameCategory"><i data-lucide="pencil"></i><span>重命名</span></button>
+          <button class="danger" id="deleteCategory"><i data-lucide="trash-2"></i><span>删除</span></button>
         </div>
       </div>
     </section>
     <section class="panel">
-      <div class="panel-heading"><span class="panel-icon"><i data-lucide="sparkles"></i></span><div><h2>智能整理</h2><p>根据名称和目标路径为快捷方式匹配合适的分类。</p></div><button class="primary" id="autoClassify"><i data-lucide="sparkles"></i><span>一键智能分类</span></button></div>
-      <div class="ai-classify-row">
-        <span class="field-hint">关键词规则认不出来的，交给「AI 模型」页里配置的模型。</span>
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="sparkles"></i></span><div><h2>智能整理</h2><p>根据名称和目标路径为快捷方式匹配合适的分类。</p></div>
         <button class="ghost compact" id="aiClassify" data-view="ai" title="AI 智能分类"><i data-lucide="brain-circuit"></i><span>AI 智能分类</span></button>
-      </div>
-      <input id="tableFilter" class="table-filter" value="${esc(state.tableQuery)}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false">
+        <button class="primary" id="autoClassify"><i data-lucide="sparkles"></i><span>一键智能分类</span></button></div>
+      <p class="field-hint">「一键智能分类」按关键词规则归类；认不出来的交给「AI 模型」页里配置的模型。两种都会改写现有的分类。</p>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="layout-grid"></i></span><div><h2>全部快捷方式</h2><p>勾选后可以批量移动到分类或移除；改哪一行的分类，点那一行的分类即可。</p></div>
+        <input id="tableFilter" class="table-filter" value="${esc(state.tableQuery)}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false" aria-label="过滤快捷方式"></div>
       <div id="shortcutTableBody">${shortcutTable(categories)}</div>
     </section>
+  `;
+}
+
+// 「鼠标边角」：鼠标停到屏幕的角上满一小会儿，就触发一件事。
+function cornersView() {
+  return `
+    ${header("鼠标边角", "鼠标一甩到屏幕角上、停一小会儿，就触发一件事。")}
+    ${cornerPanel()}
   `;
 }
 
@@ -1427,9 +1539,14 @@ function shortcutSettingsView() {
 // 共三千多个选项）光布局就要两百多毫秒，点进设置中心会卡住小半秒。
 const TABLE_PAGE_SIZE = 50;
 
+// 「快捷方式」页的表用全量列表：启动页上正筛着的分类、搜着的词不带到表里来（以前搜着"set"进设置，表里就只剩 4 行）。
+async function loadLibraryRows() {
+  state.libraryRows = (await ListShortcuts({ category: "全部", query: "", sortBy: "name" })) || [];
+}
+
 function filteredTableRows() {
   const keyword = state.tableQuery.trim().toLowerCase();
-  const real = state.shortcuts.filter((item) => !item.quick);
+  const real = state.libraryRows || [];
   return keyword
     ? real.filter((item) =>
         `${item.name}\n${item.category || ""}\n${item.exePath || ""}\n${item.lnkPath || ""}\n${item.aliases || ""}`.toLowerCase().includes(keyword))
@@ -1469,7 +1586,7 @@ function shortcutTable(categories) {
       <td>${esc(sourceLabel(item.sourceType))}</td>
       <td>${item.runCount}</td>
       <td class="path-cell" title="${esc(systemCommandFor(item)?.hint || item.exePath || item.lnkPath)}">${esc(systemCommandFor(item) ? systemCommandFor(item).hint || "" : item.exePath || item.lnkPath)}</td>
-      <td class="cell-action"><button class="danger compact" data-action="delete" data-id="${item.id}">移除</button></td>
+      <td class="cell-action"><button class="ghost compact row-remove" data-action="delete" data-id="${item.id}" title="只从启动页移除，不删除文件；可以撤销">移除</button></td>
     </tr>
   `).join("");
   const selectedCount = state.rowSelection.size;
@@ -1487,17 +1604,19 @@ function shortcutTable(categories) {
   `;
 }
 
+// 「扫描程序」。结果列表在自己的框里滚动，「加入启动页 / 生成快捷方式文件」钉在面板底下：以前它们排在
+// 整张列表后面，默认窗口高度下要滚到两百多行的最底下才看得见。输出目录（原来的「生成路径」页）并在最下面，默认收起。
 function scanView() {
   const selected = selectedScanCount();
   return `
-    ${header("扫描程序", "发现应用后，选择要放入快捷页的项目。")}
+    ${header("扫描程序", "找出这台电脑上的应用，挑要的加入启动页。")}
     <section class="panel scan-panel">
       <div class="scan-toolbar">
         <label class="field-grow">扫描目录
-          <input id="scanPath" value="${esc(state.settings?.settings?.last_scan_path || "")}" placeholder="例如 D:\\Win\\JetBrains">
+          <input id="scanPath" value="${esc(state.settings?.settings?.last_scan_path || "")}" placeholder="留空就只扫开始菜单，也可以填一个目录，比如 D:\\Win\\JetBrains" spellcheck="false">
         </label>
-        <label class="checkline scan-option"><input id="scanStartMenu" type="checkbox" ${state.includeStartMenu ? "checked" : ""}> <span>开始菜单</span></label>
-        <label class="checkline scan-option"><input id="scanUWP" type="checkbox" ${state.includeUWP ? "checked" : ""}> <span>应用商店</span></label>
+        <label class="checkline scan-option" title="开始菜单里的全部快捷方式"><input id="scanStartMenu" type="checkbox" ${state.includeStartMenu ? "checked" : ""}> <span>开始菜单</span></label>
+        <label class="checkline scan-option" title="Microsoft Store 应用和系统自带的应用"><input id="scanUWP" type="checkbox" ${state.includeUWP ? "checked" : ""}> <span>应用商店</span></label>
         <button class="primary" id="scanButton" ${state.busy ? "disabled" : ""}><i data-lucide="scan-search"></i><span>${state.busy ? "扫描中" : "开始扫描"}</span></button>
       </div>
       ${state.busy ? `<div class="scan-progress" id="scanProgress">
@@ -1505,20 +1624,61 @@ function scanView() {
         <button class="ghost compact" id="stopScan" ${state.scanStopping ? "disabled" : ""}>${state.scanStopping ? "停止中" : "停止"}</button>
       </div>` : ""}
       <div class="scan-results-heading">
-        <div><h2>发现结果</h2><span id="scanResultCount" aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span>
-          ${state.scanResults.length ? `<input id="scanFilter" class="table-filter" value="${esc(state.scanFilter || "")}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false">` : ""}
-        </div>
+        <div class="scan-results-title"><h2>发现结果</h2><span id="scanResultCount" aria-live="polite">${state.scanResults.length ? `已选择 ${selected} / ${state.scanResults.length}` : "扫描结果会显示在这里"}</span></div>
         <div class="scan-result-actions">
+          ${state.scanResults.length ? `<input id="scanFilter" class="table-filter" value="${esc(state.scanFilter || "")}" placeholder="过滤：名称 / 分类 / 路径" autocomplete="off" spellcheck="false" aria-label="过滤扫描结果">` : ""}
           <button class="ghost compact" data-scan-select-all ${state.scanResults.length ? "" : "disabled"}><i data-lucide="check-circle-2"></i><span>全选新增</span></button>
           <button class="ghost compact" data-scan-clear ${state.scanResults.length ? "" : "disabled"}><i data-lucide="x"></i><span>清空</span></button>
         </div>
       </div>
       <div id="scanResultsBody">${scanTable()}</div>
       <div class="scan-footer-actions">
-        <button class="ghost" id="addScanButton" ${selected ? "" : "disabled"}><i data-lucide="layout-grid"></i><span>加入快捷页</span></button>
-        <button class="primary" id="generateButton" ${selected ? "" : "disabled"}><i data-lucide="file-output"></i><span>生成快捷方式</span></button>
+        <button type="button" class="scan-output-link" id="outputToggle" title="生成快捷方式文件时，.lnk 放到哪个目录"><i data-lucide="folder-open"></i><span>输出目录：${esc(outputDirLabel())}</span></button>
+        <span class="scan-footer-spacer"></span>
+        <button class="ghost" id="addScanButton" ${selected ? "" : "disabled"}><i data-lucide="layout-grid"></i><span>加入启动页${selected ? `（${selected}）` : ""}</span></button>
+        <button class="primary" id="generateButton" ${selected ? "" : "disabled"} title="把勾选的项目存成 .lnk 文件，放进输出目录"><i data-lucide="file-output"></i><span>生成快捷方式文件</span></button>
       </div>
     </section>
+    <details class="panel output-panel" id="outputSection">
+      <summary class="output-summary">
+        <span class="panel-icon"><i data-lucide="file-output"></i></span>
+        <div><h2>生成快捷方式文件</h2><p>把勾选的扫描结果另存成 .lnk 文件。只是把应用加进启动页的话，用不着管这里。</p></div>
+        <i class="output-summary-chevron" data-lucide="chevron-down"></i>
+      </summary>
+      <div class="output-section-body" id="outputSectionBody">${outputSectionBody()}</div>
+    </details>
+  `;
+}
+
+// outputDirLabel 是扫描页脚上显示的输出目录：没设过就是默认的那个；太长时只留最后两级。
+function outputDirLabel() {
+  const path = String(state.outputPath || state.settings?.settings?.output_path || "").trim();
+  if (!path) return "桌面 MyTestShortcuts";
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts.length > 2 ? `…\\${parts.slice(-2).join("\\")}` : path;
+}
+
+// 扫描页脚和输出目录那一块的输入框跟着新的目录走，不重画整页（重画会把刚展开的那一块收起来）。
+function syncOutputLabels() {
+  const label = document.querySelector("#outputToggle span");
+  if (label) label.textContent = `输出目录：${outputDirLabel()}`;
+  const input = document.querySelector("#outputPathInput");
+  if (input) input.value = state.outputPath;
+}
+
+// 输出目录那一块的内容（在扫描页最下面，默认收起）。
+function outputSectionBody() {
+  return `
+    <div class="scan-controls output-controls">
+      <label class="field-grow">输出目录
+        <input id="outputPathInput" value="${esc(state.outputPath)}" placeholder="留空则用桌面上的 MyTestShortcuts" spellcheck="false">
+      </label>
+      <button class="ghost" id="outputResolve" title="填回默认的输出目录（桌面上的 MyTestShortcuts），点「保存目录」才生效"><i data-lucide="folder-open"></i><span>用默认目录</span></button>
+      <button class="ghost" id="pickOutputFolder"><i data-lucide="folder-input"></i><span>浏览…</span></button>
+      <button class="primary" id="outputSave"><i data-lucide="check"></i><span>保存目录</span></button>
+      <button class="ghost compact" id="outputPreviewBtn" title="重新读一遍这个目录里已经有哪些 .lnk"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+    </div>
+    ${outputPreviewMarkup()}
   `;
 }
 
@@ -1537,7 +1697,7 @@ function scanTable() {
       <div class="empty empty-scan">
         <div class="empty-symbol"><i data-lucide="scan-search"></i></div>
         <strong>还没有扫描结果</strong>
-        <span>勾选「开始菜单」或「应用商店」，或填写一个目录，再点右上角「开始扫描」。</span>
+        <span>勾选「开始菜单」或「应用商店」，或者填一个目录，再点「开始扫描」。</span>
       </div>
     </div>`;
   }
@@ -1548,7 +1708,7 @@ function scanTable() {
           <input type="checkbox" data-scan-index="${index}" ${item.selected ? "checked" : ""} aria-label="选择 ${esc(item.name)}">
           <span class="checkmark"><i data-lucide="check"></i></span>
         </label>
-        <div class="scan-result-icon ${toneFor(item.category)}">${initials(item.name)}</div>
+        <div class="app-icon scan-result-icon ${toneFor(item.category)}" data-scan-icon="${index}"><span>${initials(item.name)}</span></div>
         <div class="scan-result-copy">
           <strong>${esc(item.name)}</strong>
           <div class="scan-result-meta">
@@ -1556,7 +1716,7 @@ function scanTable() {
             ${(item.allExes?.length || 0) > 1 ? `<button type="button" class="scan-candidate-trigger" data-scan-candidates="${index}" title="共 ${item.allExes.length} 个候选，点击切换主程序">${item.allExes.length} 个候选</button>` : ""}
           </div>
         </div>
-        <span class="scan-result-category">${esc(item.category || "默认")}</span>
+        <button type="button" class="scan-category" data-scan-category="${index}" title="加入启动页时归进这个分类；点一下可以改">${esc(item.category || "默认")}<i data-lucide="chevron-down"></i></button>
         <span class="scan-result-source">${esc(sourceLabel(item.sourceType))}</span>
         ${status(item.status)}
       </article>
@@ -1574,34 +1734,17 @@ function scanRows() {
     `${item.name}\n${item.category || ""}\n${scanPathLabel(item)}`.toLowerCase().includes(keyword));
 }
 
-function outputView() {
-  return `
-    ${header("生成路径", "设置 .lnk 输出目录，并预览当前目录已有快捷方式。")}
-    <section class="panel">
-      <div class="scan-controls">
-        <label class="search">输出目录
-          <input id="outputPathInput" value="${esc(state.outputPath)}" placeholder="留空则使用桌面 MyTestShortcuts">
-        </label>
-        <button class="ghost" id="outputResolve"><i data-lucide="folder-open"></i><span>使用默认路径</span></button>
-        <button class="ghost" id="pickOutputFolder"><i data-lucide="folder-input"></i><span>浏览…</span></button>
-        <button class="ghost" id="outputPreviewBtn"><i data-lucide="refresh-cw"></i><span>刷新预览</span></button>
-        <button class="primary" id="outputSave"><i data-lucide="check"></i><span>保存</span></button>
-      </div>
-      ${outputPreviewMarkup()}
-    </section>
-  `;
-}
-
+// 输出目录里已经有快捷方式文件的清单。
 function outputPreviewMarkup() {
   if (!state.outputPreview.length) {
-    return `<div class="empty empty-scan">
+    return `<div class="output-empty">
       <div class="empty-symbol"><i data-lucide="file-output"></i></div>
-      <strong>暂无预览</strong>
-      <span>设置输出目录后点「刷新预览」，当前目录已有的 .lnk 会列在这里。</span>
+      <strong>这个目录里还没有 .lnk 文件</strong>
+      <span>点「生成快捷方式文件」之后，生成的会列在这里；也可以换个目录再点「刷新」。</span>
     </div>`;
   }
   return `
-    <div class="output-list-heading"><h2>已有快捷方式</h2><span>共 ${state.outputPreview.length} 个</span></div>
+    <div class="output-list-heading"><h2>已有的快捷方式文件</h2><span>共 ${state.outputPreview.length} 个</span></div>
     <div class="output-list" role="list" aria-label="输出目录预览">
       ${state.outputPreview.map((item) => `
         <article class="output-item" role="listitem">
@@ -1655,20 +1798,37 @@ function aiView() {
   `;
 }
 
+// 「清理去重」。分析出来的每一组默认都勾着待清理，所以判定宁可漏报也不能误报（见后端 looksSimilar）。
 function dedupView() {
   return `
-    ${header("清理去重", "分析重复快捷方式，默认保留得分最高的一项。")}
+    ${header("清理去重", "找出同一个程序的重复入口。名字、版本、主程序都对得上的才算重复，拿不准的不算。")}
     <section class="panel">
       <div class="scan-controls">
-        <label class="field-grow">相似度阈值
+        <label class="field-grow dedup-threshold">名字要多像才算重复
           <span class="range-line"><input id="dedupThreshold" type="range" min="0.1" max="1" step="0.05" value="${state.dedupThreshold}"><output id="dedupThresholdValue">${state.dedupThreshold}</output></span>
+          <small class="field-hint">默认 0.6：同一个程序的版本号、位数、叫法不同算重复，打错一个词的也算；调高更严格，拉到 1.0 就只认名字对得上的。</small>
         </label>
         <button class="primary" id="dedupAnalyze" ${state.dedupBusy ? "disabled" : ""}><i data-lucide="copy-check"></i><span>${state.dedupBusy ? "分析中…" : "开始分析"}</span></button>
-        <button class="danger" id="dedupClean" ${state.dedupChecked.size ? "" : "disabled"}><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
       </div>
       ${state.dedupGroups.length ? dedupGroupsMarkup() : dedupEmpty()}
     </section>
+    ${state.dedupGroups.length ? dedupDockMarkup() : ""}
   `;
+}
+
+// 去重的操作条钉在窗口底下：结果动辄几十组、几千像素长，翻到哪儿都能直接清理。
+function dedupDockMarkup() {
+  const suggested = dedupSuggestedCount();
+  const checked = state.dedupChecked.size;
+  return `
+    <div class="action-dock dedup-dock" aria-live="polite">
+      <span class="action-dock-text">发现 <strong>${state.dedupGroups.length}</strong> 组，建议清理 <strong>${suggested}</strong> 项，已勾选 <strong id="dedupCheckedCount">${checked}</strong> 项</span>
+      <div class="action-dock-actions">
+        <button class="ghost compact" data-dedup-preset="suggested"><i data-lucide="copy-check"></i><span>按建议勾选</span></button>
+        <button class="ghost compact" data-dedup-preset="none"><i data-lucide="x"></i><span>全不选</span></button>
+        <button class="danger" id="dedupClean" ${checked ? "" : "disabled"}><i data-lucide="trash-2"></i><span>清理勾选项</span></button>
+      </div>
+    </div>`;
 }
 
 function dedupGroupsMarkup() {
@@ -1708,13 +1868,7 @@ function dedupGroupsMarkup() {
     </section>
   `;}).join("");
   return `
-    <div class="dedup-summary" aria-live="polite">
-      <span>发现 <strong>${state.dedupGroups.length}</strong> 组重复，建议清理 <strong>${suggested}</strong> 项，已勾选 <strong id="dedupCheckedCount">${checked.size}</strong> 项</span>
-      <span class="dedup-preset-actions">
-        <button class="ghost compact" data-dedup-preset="suggested"><i data-lucide="copy-check"></i><span>按建议勾选</span></button>
-        <button class="ghost compact" data-dedup-preset="none"><i data-lucide="x"></i><span>全不选</span></button>
-      </span>
-    </div>
+    <p class="field-hint dedup-legend">每一组建议保留得分最高的一项（保留分 = 启动次数 + 来源权重），点组名可以折叠。</p>
     ${groups}
   `;
 }
@@ -1722,8 +1876,8 @@ function dedupGroupsMarkup() {
 function dedupEmpty() {
   return `<div class="empty empty-scan">
     <div class="empty-symbol"><i data-lucide="copy-check"></i></div>
-    <strong>尚未分析</strong>
-    <span>调整相似度阈值后点「开始分析」，重复项会按组分块列出。</span>
+    <strong>还没有分析</strong>
+    <span>点「开始分析」，重复的入口会按组分块列出；每一组建议保留一项，其余勾上待清理。</span>
   </div>`;
 }
 
@@ -1750,45 +1904,110 @@ function syncDedupRow(row) {
   if (clean) clean.disabled = !state.dedupChecked.size;
 }
 
+// 「扫描规则」。三个独立的开关排一行；四个名单各自带着管它的开关（以前开关在上面、名单在下面，隔着一屏）。
+// 改了什么先记在 state.rulesDraft 里：切主题、窗口重新获得焦点都会重画页面，没保存的修改不能因此丢了。
 function rulesView() {
   const bundle = state.settings || { rules: {}, lists: {} };
+  const switches = [
+    ["enable_size_filter", "文件大小过滤", "跳过体积异常的可执行文件。", "hard-drive"],
+    ["enable_deduplication", "扫描时去重", "同一程序只保留一个入口。", "copy-check"],
+    ["enable_smart_root", "智能根目录识别", "从深层路径中识别程序真正的主程序。", "scan-search"],
+  ];
+  const lists = [
+    ["blocklist", "文件黑名单", "shield-check", "enable_blacklist", "启用黑名单", "扫描时跳过名单里的文件名。"],
+    ["ignored_dirs", "忽略目录", "folder-open", "enable_ignored_dirs", "忽略这些目录", "跳过依赖、缓存等干扰目录。"],
+    ["prog_runtimes", "运行时程序", "monitor", "enable_prog_filter", "过滤编程运行时", "跳过 python、node、java 等解释器本体。"],
+    ["bad_path_keywords", "低质量路径关键词", "alert-triangle", "enable_bad_path", "排除低质量路径", "过滤卸载器、临时目录等低价值目标。"],
+  ];
   return `
-    ${header("扫描规则", "配置扫描过滤项和规则列表。")}
-    <section class="settings-grid">
-      ${ruleSwitch("enable_blacklist", "启用黑名单", "扫描时跳过黑名单中的文件名。", "shield-check")}
-      ${ruleSwitch("enable_ignored_dirs", "忽略目录", "跳过依赖、缓存等干扰目录。", "folder-open")}
-      ${ruleSwitch("enable_size_filter", "文件大小过滤", "跳过体积异常的可执行文件。", "hard-drive")}
-      ${ruleSwitch("enable_deduplication", "扫描时去重", "同一程序只保留一个入口。", "copy-check")}
-      ${ruleSwitch("enable_bad_path", "排除低质量路径", "过滤卸载器、临时目录等低价值目标。", "alert-triangle")}
-      ${ruleSwitch("enable_smart_root", "智能根目录识别", "从深层路径中识别程序真正的主程序。", "scan-search")}
-      ${ruleSwitch("enable_prog_filter", "过滤编程运行时", "跳过 python、node、java 等解释器本体。", "monitor")}
+    ${header("扫描规则", "扫描时跳过什么、留下什么。改了之后要点「保存规则」。")}
+    <section class="settings-grid rules-switches">
+      ${switches.map(([key, label, description, icon]) => ruleSwitch(key, label, description, icon)).join("")}
     </section>
-    <section class="settings-grid">
-      ${listEditor("blocklist", "文件黑名单", "shield-check", bundle.lists?.blocklist)}
-      ${listEditor("ignored_dirs", "忽略目录", "folder-open", bundle.lists?.ignored_dirs)}
-      ${listEditor("prog_runtimes", "运行时程序", "monitor", bundle.lists?.prog_runtimes)}
-      ${listEditor("bad_path_keywords", "低质量路径关键词", "alert-triangle", bundle.lists?.bad_path_keywords)}
+    <section class="settings-grid rules-lists">
+      ${lists.map(([key, label, icon, rule, ruleLabel, ruleDescription]) => listEditor(key, label, icon, bundle.lists?.[key], ruleSwitchControl(rule, ruleLabel, ruleDescription))).join("")}
     </section>
-    <button class="primary" id="saveRules"><i data-lucide="check"></i><span>保存规则</span></button>
+    <div class="action-dock rules-dock" id="rulesDock" hidden>
+      <span class="action-dock-text"><i data-lucide="pencil"></i>规则有还没保存的修改</span>
+      <div class="action-dock-actions">
+        <button class="ghost compact" id="rulesRevert">放弃修改</button>
+        <button class="primary compact" id="saveRules"><i data-lucide="check"></i><span>保存规则</span></button>
+      </div>
+    </div>
   `;
 }
 
+// ruleSwitch 是一张开关卡片：图标、名字、一句话说明，下面一枚开关。
+function ruleSwitch(key, label, description = "", icon = "sliders-horizontal") {
+  const checked = ruleEnabled(key);
+  return `<div class="panel rule-card">
+    <div class="panel-heading"><span class="panel-icon"><i data-lucide="${icon}"></i></span><div><h2>${esc(label)}</h2>${description ? `<p>${esc(description)}</p>` : ""}</div></div>
+    <label class="checkline rule-toggle"><input data-rule="${key}" type="checkbox" ${checked ? "checked" : ""}> <span>${checked ? "已启用" : "已停用"}</span></label>
+  </div>`;
+}
+
+// ruleSwitchControl 只是开关本身加旁边那句「已启用 / 已停用」，放在名单卡片的标题栏右边。
+function ruleSwitchControl(key, _label, description) {
+  const checked = ruleEnabled(key);
+  return `<label class="checkline rule-toggle list-editor-switch" title="${esc(description || "")}"><input data-rule="${key}" type="checkbox" ${checked ? "checked" : ""}> <span>${checked ? "已启用" : "已停用"}</span></label>`;
+}
+
+// ruleEnabled 读一个开关：没保存的修改优先，其次是存下来的值，再没有按启用算。
+function ruleEnabled(key) {
+  if (state.rulesDraft?.rules && key in state.rulesDraft.rules) return state.rulesDraft.rules[key];
+  return (state.settings?.rules?.[key] ?? "true") === "true";
+}
+
+function listEditor(key, label, icon, values = [], control = "") {
+  const saved = (values || []).join("\n");
+  const content = state.rulesDraft?.lists && key in state.rulesDraft.lists ? state.rulesDraft.lists[key] : saved;
+  return `
+    <div class="panel list-editor-panel">
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="${icon}"></i></span><div><h2>${esc(label)}</h2><p>每行一条，保存后生效。</p></div>${control}</div>
+      <textarea class="list-editor" data-list="${key}" rows="8" spellcheck="false">${esc(content)}</textarea>
+    </div>
+  `;
+}
+
+// captureRulesDraft 把页面上的开关和名单原样记下来（还没保存）：之后不管重画几次，看到的都是自己改过的。
+function captureRulesDraft() {
+  const draft = { rules: {}, lists: {} };
+  document.querySelectorAll("[data-rule]").forEach((item) => { draft.rules[item.dataset.rule] = item.checked; });
+  document.querySelectorAll(".list-editor").forEach((item) => { draft.lists[item.dataset.list] = item.value; });
+  state.rulesDraft = draft;
+  syncRulesDock();
+}
+
+// 规则有没有改动：和存下来的值比一遍。只动了光标、内容没变不算。
+function rulesDirty() {
+  if (!state.rulesDraft) return false;
+  const rules = state.settings?.rules || {};
+  const lists = state.settings?.lists || {};
+  return Object.entries(state.rulesDraft.rules).some(([key, value]) => (rules[key] ?? "true") === "true" !== value)
+    || Object.entries(state.rulesDraft.lists).some(([key, value]) => value !== (lists[key] || []).join("\n"));
+}
+
+function syncRulesDock() {
+  const dock = document.querySelector("#rulesDock");
+  if (dock) dock.hidden = !rulesDirty();
+}
+
+// 「数据管理」：备份、维护、迁移。每个动作只出现一次（以前「检测失效条目」「整理数据库」各有两个入口）。
 function dataView() {
   const total = state.overview?.total ?? 0;
   const categoryCount = Math.max(0, (state.overview?.categories?.length ?? 1) - 1);
   return `
-    ${header("数据管理", "备份、维护、迁移和查看当前数据位置。")}
+    ${header("数据管理", "备份、维护、迁移，以及数据放在哪儿。", `<button class="ghost compact" id="refreshData" title="重新读一遍数据库和备份列表"><i data-lucide="refresh-cw"></i><span>刷新</span></button>`)}
     <section class="panel data-panel">
       <dl>
-        <dt>快捷方式</dt><dd class="data-strong">${total} 项 · ${categoryCount} 个分类</dd>
+        <dt>快捷方式</dt><dd class="data-strong">${Number(total)} 项 · ${categoryCount} 个分类</dd>
         <dt>项目目录</dt><dd class="data-path">${esc(state.settings?.paths?.projectRoot || "")}${copyButton(state.settings?.paths?.projectRoot)}</dd>
         <dt>数据库</dt><dd class="data-path">${esc(state.overview?.dbPath || state.settings?.paths?.userDB || "")}${copyButton(state.overview?.dbPath || state.settings?.paths?.userDB || "")}</dd>
-        <dt>占用</dt><dd class="data-strong">${state.dataStats ? `${formatSize(state.dataStats.dbSize)} · 图标缓存 ${state.dataStats.iconCacheRows} 条` : "—"} <button type="button" class="ghost compact" id="vacuumInline" title="整理数据库并检查完整性">整理</button></dd>
+        <dt>占用</dt><dd class="data-strong">${state.dataStats ? `${formatSize(state.dataStats.dbSize)} · 图标缓存 ${Number(state.dataStats.iconCacheRows)} 条` : "—"}</dd>
         <dt>配置文件</dt><dd class="data-path">${esc(state.settings?.paths?.configFile || "")}${copyButton(state.settings?.paths?.configFile)}</dd>
         <dt>输出目录</dt><dd class="data-path">${esc(state.settings?.settings?.output_path || "桌面 MyTestShortcuts")}${copyButton(state.settings?.settings?.output_path)}</dd>
       </dl>
       <div class="button-row">
-        <button class="ghost" id="refreshData"><i data-lucide="refresh-cw"></i><span>刷新数据</span></button>
         <button class="primary" id="backupData"><i data-lucide="hard-drive"></i><span>备份数据库</span></button>
         <button class="ghost" id="exportData"><i data-lucide="file-output"></i><span>导出数据</span></button>
         <button class="ghost" id="importData"><i data-lucide="folder-input"></i><span>导入数据</span></button>
@@ -1798,10 +2017,9 @@ function dataView() {
     ${brokenSection()}
     ${backupSection()}
     <section class="panel data-panel">
-      <div class="panel-heading"><span class="panel-icon"><i data-lucide="shield-check"></i></span><div><h2>维护</h2><p>整理数据库文件、检测失效条目、找回跑丢的窗口。</p></div></div>
+      <div class="panel-heading"><span class="panel-icon"><i data-lucide="shield-check"></i></span><div><h2>维护</h2><p>整理数据库文件、找回跑丢的窗口、打开数据所在的目录。</p></div></div>
       <div class="button-row">
         <button class="ghost" id="vacuumDB"><i data-lucide="database"></i><span>整理数据库</span></button>
-        <button class="ghost" id="checkBroken" ${state.brokenScanning ? "disabled" : ""}><i data-lucide="scan-search"></i><span>${state.brokenScanning ? "检测中…" : "检测失效条目"}</span></button>
         <button class="ghost" id="resetWindowPos"><i data-lucide="maximize-2"></i><span>重置窗口位置</span></button>
         <button class="ghost" id="openLogsDir"><i data-lucide="folder-open"></i><span>打开日志目录</span></button>
         <button class="ghost" id="openConfigDir"><i data-lucide="folder-input"></i><span>打开配置目录</span></button>
@@ -1864,79 +2082,211 @@ function backupSection() {
   `;
 }
 
-// ---------- 桌面与鼠标（v1.7.0） ----------
-// 桌面格子的种类和标题，和后端的 fenceKinds 一致。
+// ---------- 桌面格子（顶层页面） ----------
+// v1.7.0 时它是设置里「桌面与鼠标」页的一块，默认关着，主页上没有任何入口。v1.8.0 搬成顶层页面：
+// 标题栏、托盘菜单、搜索框（打「整理桌面」）、主页上的卡片都通向这里。
+// 桌面格子的种类和标题，和后端的 fenceKinds 一致；顺序就是桌面上的排列顺序。
 const FENCE_KINDS = { shortcut: "快捷方式", folder: "文件夹", file: "文件", system: "系统" };
+const FENCE_KIND_ORDER = ["shortcut", "folder", "file", "system"];
+// 主页上那张引导卡片的「先不用」：按过一次就不再出（存在 localStorage 里，换数据库也不丢）。
+const fenceNudgeKey = "ggdesk_fence_nudge_dismissed";
+
+function fenceKindList(fence) {
+  return FENCE_KIND_ORDER.filter((kind) => (fence?.kinds || {})[kind] > 0);
+}
+
+function fenceKindsText(fence) {
+  return fenceKindList(fence).map((kind) => `${FENCE_KINDS[kind]} ${fence.kinds[kind]} 个`).join("，");
+}
 
 function desktopView() {
+  const fence = state.fence;
+  const busy = Boolean(state.fenceBusy);
+  const ready = Boolean(fence?.supported) && !fence.error;
+  const laidOut = ready && fence.hasLayout;
+  const stray = laidOut ? Number(fence.stray) || 0 : 0;
+  const action = fencePrimaryAction(fence, busy);
+  let status;
+  if (!fence) status = "正在读桌面…";
+  else if (!ready) status = fence.error || "这个系统上没有桌面格子。";
+  else if (fence.autoArrange) status = "桌面开着「自动排列图标」，图标的位置由系统决定，整理不了。在桌面空白处右键 → 查看，取消勾选「自动排列图标」再来。";
+  else if (!fence.iconCount) status = "桌面上没有图标。";
+  else if (!laidOut) status = `桌面上有 ${fence.iconCount} 个图标，散在各处：${fenceKindsText(fence)}。`;
+  else if (stray) status = `已经归进 ${fence.boxes.length} 个格子，有 ${stray} 个掉在格子外。`;
+  else status = `${fence.iconCount} 个图标都归在 ${fence.boxes.length} 个格子里。`;
   return `
-    ${header("桌面与鼠标", "把桌面图标归进格子；鼠标一甩到屏幕角上就触发一个动作。")}
-    ${fencePanel()}
-    ${cornerPanel()}
+    ${header("桌面格子", "把桌面上的图标按类型归进带标题的格子，图标再多也一眼看清。", `
+      <button class="ghost compact" id="fencePeek" title="收起 GGDesk、显示桌面，看一眼真正的桌面"><i data-lucide="monitor-down"></i><span>查看桌面</span></button>
+      <button class="ghost compact" id="fenceRefresh" title="重新读一遍桌面上的图标" ${busy ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>刷新</span></button>`)}
+    <div class="desktop-layout">
+      <section class="panel desktop-map-panel">
+        <div class="panel-heading"><span class="panel-icon"><i data-lucide="monitor"></i></span><div><h2>${laidOut ? "桌面现状" : "整理之后"}</h2><p>${laidOut ? "格子和图标此刻在桌面上的位置。" : "虚线框是整理后会出现的格子；小方块是图标现在待的地方。"}</p></div></div>
+        ${desktopMapMarkup(fence)}
+        <div class="desktop-kinds">
+          ${fenceKindList(fence).map((kind) => `<span class="desktop-kind kind-${kind}"><span class="chip-dot" style="--dot:var(--kind)"></span>${FENCE_KINDS[kind]}<b>${Number(fence.kinds[kind])}</b></span>`).join("")}
+          ${stray ? `<span class="desktop-kind is-stray"><span class="chip-dot" style="--dot:var(--danger)"></span>掉在格子外<b>${stray}</b></span>` : ""}
+        </div>
+      </section>
+      <section class="panel desktop-action-panel">
+        <div class="panel-heading"><span class="panel-icon"><i data-lucide="grid-3x3"></i></span><div><h2>${!ready ? "读不到桌面" : laidOut ? (stray ? "有图标掉在格子外" : "桌面是整齐的") : "还没整理过"}</h2><p>${esc(status)}</p></div></div>
+        <dl class="desktop-stats">
+          <div><dt>桌面图标</dt><dd>${ready ? Number(fence.iconCount) : "—"}</dd></div>
+          <div><dt>格子</dt><dd>${laidOut ? fence.boxes.length : "—"}</dd></div>
+          <div><dt>掉在格子外</dt><dd class="${stray ? "is-stray" : ""}">${laidOut ? stray : "—"}</dd></div>
+        </dl>
+        ${busy ? `<div class="scan-progress${busy.total && busy.done >= busy.total ? " is-done" : ""}" id="fenceProgress"><span class="scan-progress-text" id="fenceProgressText">${esc(fenceProgressLabel(state.fenceBusy))}</span></div>` : ""}
+        <div class="button-row desktop-actions">
+          <button class="${action.kind}" id="${action.id}" ${action.enabled ? "" : "disabled"} title="${esc(action.hint || "")}"><i data-lucide="${action.icon}"></i><span>${action.label}</span></button>
+          <button class="ghost" id="fenceRestore" ${ready && laidOut && fence.hasBackup && !busy ? "" : "disabled"} title="${esc(fenceRestoreHint(fence, laidOut, busy))}"><i data-lucide="rotate-ccw"></i><span>恢复整理前的位置</span></button>
+        </div>
+        <div class="stack fence-stack">
+          <label class="checkline rule-toggle setting-toggle" title="在桌面上画出格子的边框和标题">
+            <input id="settingFenceEnabled" type="checkbox" ${fence?.enabled ? "checked" : ""} ${busy || !ready ? "disabled" : ""}> <span>在桌面上显示格子</span>
+          </label>
+          <label title="每个格子最多排几列图标，排满了往下排；屏幕放不下时格子会自动加宽">
+            每个格子最多几列
+            <select id="settingFenceColumns" ${busy || !ready ? "disabled" : ""}>
+              ${Array.from({ length: 9 }, (_, index) => index + 2).map((option) => `<option value="${option}" ${option === (Number(fence?.columns) || 5) ? "selected" : ""}>${option} 列</option>`).join("")}
+            </select>
+            <small class="field-hint">${laidOut && !stray ? "改完点「重新排列」生效。" : "整理或归位时按这个列数排。"}</small>
+          </label>
+        </div>
+      </section>
+    </div>
+    ${fenceGroupsMarkup(fence, laidOut)}
+    <p class="field-hint desktop-footnote">整理会挪动桌面上的图标，整理前的位置先记下来，随时可以恢复；之后在格子里再整理（归位新图标、换了列数重排）不会动那份备份。鼠标甩到屏幕角上也能触发动作，在<a href="#" data-settings-view="corners">设置 → 鼠标边角</a>里配。</p>
   `;
 }
 
-function fencePanel() {
-  const fence = state.fence;
-  const busy = state.fenceBusy;
-  const kinds = fence?.kinds || {};
-  const kindsText = Object.keys(FENCE_KINDS).filter((kind) => kinds[kind]).map((kind) => `${FENCE_KINDS[kind]} ${kinds[kind]} 个`).join("，");
-  const boxes = fence?.boxes || [];
-  const boxesText = boxes.map((box) => `${box.title} ${box.count} 个`).join("，");
-  // 开着「自动排列图标」时系统管着图标的位置，整理不了；正在整理 / 恢复时也不许再点。
-  const canOrganize = Boolean(fence?.supported) && !fence.error && fence.iconCount > 0 && !fence.autoArrange && !busy;
-  let status;
+// fencePrimaryAction 是这一页最主要的那颗按钮：没整理过是「整理桌面图标」，整理过、有图标掉在外面是「归位」，其余时候是次要的「重新排列」。
+function fencePrimaryAction(fence, busy) {
+  const disabled = { id: "fenceOrganize", label: "整理桌面图标", kind: "primary", icon: "grid-3x3", enabled: false };
+  if (!fence?.supported || fence.error) return { ...disabled, hint: fence?.error || "这个系统上没有桌面格子" };
+  if (fence.autoArrange) return { ...disabled, hint: "桌面开着「自动排列图标」：在桌面空白处右键 → 查看，取消勾选它，再来整理" };
+  if (!fence.iconCount) return { ...disabled, hint: "桌面上没有图标" };
+  if (!fence.hasLayout) return { id: "fenceOrganize", label: "整理桌面图标", kind: "primary", icon: "grid-3x3", enabled: !busy };
+  if (Number(fence.stray) > 0) return { id: "fenceTidy", label: `归位 ${Number(fence.stray)} 个新图标`, kind: "primary", icon: "grid-3x3", enabled: !busy };
+  return { id: "fenceTidy", label: "重新排列", kind: "ghost", icon: "arrow-down-up", enabled: !busy };
+}
+
+function fenceRestoreHint(fence, laidOut, busy) {
+  if (busy) return "正在挪图标，等它做完";
+  if (!laidOut) return "还没整理过，没有要恢复的位置";
+  if (!fence.hasBackup) return "整理前的那份备份不见了，恢复不了";
+  return "把图标放回最初整理之前的位置，格子随之撤掉";
+}
+
+// desktopMapMarkup 画一张缩略的桌面：按真实的长宽比画一块屏幕，格子和图标按像素位置按比例落进去。
+// 整理过之后画的是现状（实线格子，掉在外面的图标标红）；没整理过画的是后端排好的方案（虚线格子）和图标现在的位置。
+function desktopMapMarkup(fence) {
   if (!fence) {
-    status = "正在读取桌面…";
-  } else if (!fence.supported || fence.error) {
-    status = fence.error || "这个系统上没有桌面格子。";
-  } else if (!fence.iconCount) {
-    status = "桌面上没有图标。";
-  } else {
-    status = `桌面上有 ${fence.iconCount} 个图标：${kindsText}。`;
+    return `<div class="empty"><div class="empty-symbol"><i data-lucide="monitor"></i></div><strong>正在读桌面…</strong><span>马上就好。</span></div>`;
   }
-  const columns = fence?.columns || 5;
-  const columnOptions = Array.from({ length: 9 }, (_, index) => index + 2);
+  if (!fence?.supported || fence.error) {
+    return `<div class="empty"><div class="empty-symbol"><i data-lucide="monitor"></i></div><strong>读不到桌面</strong><span>${esc(fence?.error || "这个系统上没有桌面格子。")}</span></div>`;
+  }
+  if (!fence.iconCount) {
+    return `<div class="empty"><div class="empty-symbol"><i data-lucide="monitor"></i></div><strong>桌面上没有图标</strong><span>往桌面放几个图标再回来，点右上角的「刷新」。</span></div>`;
+  }
+  const grid = fence.grid || {};
+  const width = Number(grid.width) > 0 ? Number(grid.width) : 1920;
+  const height = Number(grid.height) > 0 ? Number(grid.height) : 1080;
+  const pct = (value, base) => Math.round((Number(value) / base) * 10000) / 100;
+  const boxes = fence.hasLayout ? fence.boxes || [] : fence.plan || [];
+  const outside = new Set(fenceStrayIndices(fence));
   return `
-    <section class="panel data-panel">
-      <div class="panel-heading"><span class="panel-icon"><i data-lucide="grid-3x3"></i></span><div><h2>桌面格子</h2><p>把桌面图标按类型归进带标题的格子，图标再多也一目了然。</p></div>
-        <button class="ghost compact" id="fenceRefresh" title="重新读一遍桌面上的图标" ${busy ? "disabled" : ""}><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+    <div class="desktop-map${fence.hasLayout ? "" : " is-plan"}" style="--map-ratio:${width} / ${height};--cw:${pct(Number(grid.spacingX) || 76, width)}%;--ch:${pct(Number(grid.spacingY) || 84, height)}%">
+      <div class="desktop-map-screen">
+        ${boxes.map((box) => {
+          // 只有一两列宽的格子放不下「名字 + 数量」，只写名字（数量在悬停提示里）。
+          const narrow = Number(box.w) <= (Number(grid.spacingX) || 76) * 3;
+          return `
+          <div class="desktop-map-box${narrow ? " is-narrow" : ""} kind-${FENCE_KINDS[box.kind] ? box.kind : "system"}" style="--x:${pct(box.x, width)}%;--y:${pct(box.y, height)}%;--w:${pct(box.w, width)}%;--h:${pct(box.h, height)}%" title="${esc(`${box.title}：${Number(box.count) || 0} 个图标`)}">
+            <span>${esc(box.title)}</span>${narrow ? "" : `<b>${Number(box.count) || 0}</b>`}
+          </div>`;
+        }).join("")}
+        ${(fence.icons || []).map((icon) => `
+          <i class="desktop-map-icon kind-${FENCE_KINDS[icon.kind] ? icon.kind : "system"}${outside.has(icon.index) ? " is-stray" : ""}" style="--x:${pct(icon.x, width)}%;--y:${pct(icon.y, height)}%" title="${esc(icon.name)}"></i>`).join("")}
       </div>
-      <p class="field-hint" id="fenceStatus">${esc(status)}</p>
-      ${fence?.supported && fence.autoArrange ? `<p class="field-hint">桌面开着「自动排列图标」，图标的位置由系统决定，整理不了。在桌面空白处右键 → 查看，取消勾选「自动排列图标」再来。</p>` : ""}
-      <div class="stack fence-stack">
-        <label class="checkline rule-toggle setting-toggle" title="在桌面上画出格子；还没有整理过时，先整理一次">
-          <input id="settingFenceEnabled" type="checkbox" ${fence?.enabled ? "checked" : ""} ${busy || !fence?.supported ? "disabled" : ""}> <span>在桌面上显示格子</span>
-        </label>
-        <label title="每个格子最多排几列图标，排满了往下排；屏幕放不下时格子会自动加宽">
-          每个格子最多几列
-          <select id="settingFenceColumns" ${busy ? "disabled" : ""}>
-            ${columnOptions.map((option) => `<option value="${option}" ${option === columns ? "selected" : ""}>${option} 列</option>`).join("")}
-          </select>
-          <small class="field-hint">下次整理时生效。</small>
-        </label>
-      </div>
-      <dl>
-        <dt>桌面图标</dt><dd class="data-strong">${fence?.iconCount ? `${fence.iconCount} 个` : "—"}</dd>
-        <dt>格子</dt><dd class="data-strong">${boxes.length ? `${boxes.length} 个：${esc(boxesText)}` : "还没有整理过"}</dd>
-        <dt>整理前的位置</dt><dd class="data-strong">${fence?.hasBackup ? `记于 ${esc(fence.backupAt || "")}，随时可以恢复` : "还没有备份"}</dd>
-      </dl>
-      ${busy ? `<div class="scan-progress${busy.total && busy.done >= busy.total ? " is-done" : ""}" id="fenceProgress"><span class="scan-progress-text" id="fenceProgressText">${esc(fenceProgressLabel(busy))}</span></div>` : ""}
-      <div class="button-row">
-        <button class="primary" id="fenceOrganize" ${canOrganize ? "" : "disabled"}><i data-lucide="grid-3x3"></i><span>整理桌面图标</span></button>
-        <button class="ghost" id="fenceRestore" title="把图标放回上一次整理之前的位置，格子随之撤掉" ${fence?.hasBackup && !busy ? "" : "disabled"}><i data-lucide="rotate-ccw"></i><span>恢复整理前的位置</span></button>
-      </div>
-      <p class="field-hint">整理会挪动桌面上的图标：同类的归进一个格子，从左上角起排。整理前的位置先记下来，随时可以恢复；之后手动拖动图标，格子里的数量会自己更新。</p>
-    </section>
-  `;
+      ${fence.autoArrange ? `<p class="desktop-map-note">桌面开着「自动排列图标」，这里只画得出图标现在的位置。</p>` : ""}
+    </div>`;
+}
+
+// fenceIconGroups 把桌面上的图标分到各自的格子里（按格子框的位置算）。没整理过时按类型分。
+function fenceIconGroups(fence) {
+  const icons = fence?.icons || [];
+  if (!fence?.hasLayout) {
+    return FENCE_KIND_ORDER.map((kind) => ({ kind, title: FENCE_KINDS[kind], icons: icons.filter((icon) => icon.kind === kind) })).filter((group) => group.icons.length);
+  }
+  const inside = (icon, box) => icon.x >= box.x && icon.x < box.x + box.w && icon.y >= box.y && icon.y < box.y + box.h;
+  return (fence.boxes || []).map((box, order) => ({
+    kind: box.kind,
+    title: box.title,
+    order,
+    icons: icons.filter((icon) => inside(icon, box)),
+  }));
+}
+
+// fenceStrayIndices 是掉在自己格子外面的图标：整理过之后才存到桌面上的，或者被手动拖出去、放错了格子的。
+function fenceStrayIndices(fence) {
+  if (!fence?.hasLayout) return [];
+  const strays = [];
+  for (const icon of fence.icons || []) {
+    const home = (fence.boxes || []).some((box) => box.kind === icon.kind
+      && icon.x >= box.x && icon.x < box.x + box.w && icon.y >= box.y && icon.y < box.y + box.h);
+    if (!home) strays.push(icon.index);
+  }
+  return strays;
+}
+
+// 格子内容：每个格子一条，点开看里面有哪些图标；掉在外面的那一条默认展开。
+function fenceGroupsMarkup(fence, laidOut) {
+  if (!fence?.supported || fence.error || !fence.iconCount) return "";
+  const outside = new Set(laidOut ? fenceStrayIndices(fence) : []);
+  const groups = fenceIconGroups(fence).map((group) => ({ ...group, icons: group.icons.filter((icon) => !outside.has(icon.index)) }));
+  const loose = (fence.icons || []).filter((icon) => outside.has(icon.index));
+  // 掉在外面的那一条默认展开，其余默认收起；用户点开 / 收起过的照用户的意思来。
+  const row = (key, kind, title, icons, note) => `
+    <details class="panel fence-group kind-${kind}" data-fence-group="${esc(key)}" ${state.fenceGroupState[key] ?? key === "stray" ? "open" : ""}>
+      <summary>
+        <span class="chip-dot" style="--dot:var(--kind)"></span>
+        <strong>${esc(title)}</strong><span class="fence-group-count">${icons.length} 个</span>
+        ${note ? `<span class="fence-group-note">${esc(note)}</span>` : ""}
+        <i class="output-summary-chevron" data-lucide="chevron-down"></i>
+      </summary>
+      <div class="fence-group-icons">${icons.length ? icons.map((icon) => `<span class="fence-icon" title="${esc(icon.name)}">${esc(icon.name)}</span>`).join("") : `<span class="field-hint">这个格子是空的。</span>`}</div>
+    </details>`;
+  return `
+    <div class="fence-groups">
+      ${groups.map((group) => row(group.kind, group.kind, group.title, group.icons, laidOut ? "" : "整理后归进这一格")).join("")}
+      ${loose.length ? row("stray", "stray", "掉在格子外", loose, "点「归位」把它们放回各自的格子") : ""}
+    </div>`;
 }
 
 async function loadFenceState() {
   try {
     state.fence = await GetDesktopFenceState();
   } catch (error) {
-    state.fence = { supported: false, enabled: false, columns: 5, iconCount: 0, kinds: {}, boxes: [], error: readableError(error) };
+    state.fence = { supported: false, enabled: false, columns: 5, iconCount: 0, kinds: {}, boxes: [], icons: [], error: readableError(error) };
   }
+  state.fenceLoaded = true;
+  state.fenceLoadedAt = Date.now();
+}
+
+// 启动时读一次桌面：主页上那张卡片要知道桌面上一共有多少图标。
+async function ensureFenceState() {
+  if (!state.fenceLoaded) await loadFenceState();
+}
+
+// 窗口被叫回来时桌面可能已经变了（新存了文件）：隔几秒再看一眼，主页上的卡片跟着更新。
+function refreshFenceIfStale() {
+  if (!state.fenceLoaded || Date.now() - state.fenceLoadedAt < 3000) return;
+  refreshFenceBanner().catch(() => {});
+}
+
+async function refreshFenceBanner() {
+  await loadFenceState();
+  syncFenceBanner();
 }
 
 function fenceProgressLabel(busy) {
@@ -1959,47 +2309,176 @@ function updateFenceProgress() {
   document.querySelector("#fenceProgress")?.classList.toggle("is-done", Boolean(state.fenceBusy.total && state.fenceBusy.done >= state.fenceBusy.total));
 }
 
-// 整理真的会挪桌面上的图标：先把会怎么挪说清楚，用户点了「开始整理」才动。
+// 第一次整理：同类的图标归进一个格子，从左上角起排。真的会挪桌面上的图标，先把会怎么挪说清楚。
 async function organizeDesktopIconsAction() {
   const fence = state.fence;
   if (!fence || state.fenceBusy) return;
-  const kinds = fence.kinds || {};
-  const kindsText = Object.keys(FENCE_KINDS).filter((kind) => kinds[kind]).map((kind) => `${FENCE_KINDS[kind]} ${kinds[kind]} 个`).join("，");
   const confirmed = await openShortcutDialog({
     title: "整理桌面图标？",
-    message: `会把桌面上的 ${fence.iconCount} 个图标按类型归进格子：${kindsText}。整理前的位置会先记下来，随时可以恢复。`,
+    message: `会把桌面上的 ${Number(fence.iconCount)} 个图标按类型归进格子：${fenceKindsText(fence)}。整理前的位置会先记下来，随时可以恢复。`,
     confirmLabel: "开始整理",
     icon: "grid-3x3",
   });
   if (!confirmed) return;
-  state.fenceBusy = { stage: "organize", done: 0, total: 0 };
-  render();
-  try {
+  await runFenceAction("organize", async () => {
     const report = await OrganizeDesktopIcons();
-    showToast(`已把 ${report.moved} 个图标归进 ${report.boxes} 个格子`);
-  } catch (error) {
-    showToast(readableError(error), "error");
-  } finally {
-    state.fenceBusy = null;
-    await loadFenceState();
-    render();
-  }
+    return `已把 ${report.moved} 个图标归进 ${report.boxes} 个格子`;
+  });
+}
+
+// 归位：整理之后又有图标掉在格子外（新存的文件、被拖出去的），把它们放回各自的格子，其余图标不动。
+// 没有掉在外面的时它就是「重新排列」：换了列数之后再排一遍。两种都不动「整理前」那份备份。
+async function tidyDesktopIconsAction() {
+  const fence = state.fence;
+  if (!fence || state.fenceBusy) return;
+  const stray = Number(fence.stray) || 0;
+  const confirmed = await openShortcutDialog({
+    title: stray ? `归位 ${stray} 个图标？` : "重新排列？",
+    message: stray
+      ? `有 ${stray} 个图标不在它该在的格子里。会把它们归进各自的格子，已经在格子里的图标不动。`
+      : "会按现在的列数把格子里的图标再排一遍。整理前的位置仍然留着，随时可以恢复。",
+    confirmLabel: stray ? "归位" : "重新排列",
+    icon: "grid-3x3",
+  });
+  if (!confirmed) return;
+  await runFenceAction("organize", async () => {
+    const report = await OrganizeDesktopIcons();
+    return stray ? `已归位，挪动了 ${report.moved} 个图标` : "已经重新排好";
+  });
 }
 
 async function restoreDesktopIconsAction() {
   if (!state.fence || state.fenceBusy) return;
-  state.fenceBusy = { stage: "restore", done: 0, total: 0 };
-  render();
-  try {
+  await runFenceAction("restore", async () => {
     const count = await RestoreDesktopIconLayout();
-    showToast(count ? `已把 ${count} 个图标放回整理前的位置` : "图标已经在整理前的位置上了");
+    return count ? `已把 ${count} 个图标放回整理前的位置` : "图标已经在整理前的位置上了";
+  });
+}
+
+// runFenceAction 是三个动作共用的外壳：画进度，做完重读一遍桌面，提示里带一个「看看桌面」。
+async function runFenceAction(stage, task) {
+  state.fenceBusy = { stage, done: 0, total: 0 };
+  paintFence();
+  try {
+    const message = await task();
+    showToast(message, "success", { label: "看看桌面", run: () => peekDesktopAction() });
   } catch (error) {
     showToast(readableError(error), "error");
   } finally {
     state.fenceBusy = null;
     await loadFenceState();
-    render();
+    paintFence();
   }
+}
+
+// 整理相关的界面变化：在桌面页上重画整页；在主页上只动那张卡片，不打断正在进行的搜索。
+function paintFence() {
+  if (state.view === DESKTOP_VIEW) render();
+  else syncFenceBanner();
+}
+
+// 「查看桌面」：收起 GGDesk，把别的窗口都最小化。整理完总得看一眼效果。
+async function peekDesktopAction() {
+  try {
+    await PeekDesktop();
+  } catch (error) {
+    showToast(readableError(error), "error");
+  }
+}
+
+// ---------- 主页上的桌面格子卡片 ----------
+// 没整理过时是引导（桌面上图标够多才出，点过「先不用」就不再出）；整理过、有图标掉在格子外时是提醒。
+// 搜着东西、筛着分类的时候不出，不占启动页的地方。
+function fenceBanner() {
+  const fence = state.fence;
+  if (!fence?.supported || fence.error || state.query || state.selectedCategory !== "全部") return null;
+  if (!fence.hasLayout) {
+    if (fence.iconCount < 4 || fence.autoArrange || fenceBannerDismissed() || state.fenceBannerHidden) return null;
+    return { kind: "intro", title: `桌面上有 ${Number(fence.iconCount)} 个图标`, text: "归进带标题的格子，图标再多也一眼看清；随时可以恢复原样。" };
+  }
+  if (fence.enabled && Number(fence.stray) > 0) {
+    return { kind: "stray", title: `有 ${Number(fence.stray)} 个图标掉在格子外`, text: "整理之后新存到桌面上的，归回它们该在的格子。" };
+  }
+  return null;
+}
+
+function fenceBannerDismissed() {
+  try {
+    return localStorage.getItem(fenceNudgeKey) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function fenceBannerMarkup() {
+  const banner = fenceBanner();
+  if (!banner) return "";
+  const busy = Boolean(state.fenceBusy);
+  const actions = busy
+    ? `<span class="fence-banner-busy">${esc(fenceProgressLabel(state.fenceBusy))}</span>`
+    : banner.kind === "intro"
+      ? `<button class="ghost compact" id="fenceBannerOpen">看看</button>
+         <button class="primary compact" id="fenceBannerOrganize"><i data-lucide="grid-3x3"></i><span>整理进格子</span></button>
+         <button class="ghost compact" id="fenceBannerDismiss" title="不再提醒">先不用</button>`
+      : `<button class="ghost compact" id="fenceBannerOpen">看看</button>
+         <button class="primary compact" id="fenceBannerTidy"><i data-lucide="grid-3x3"></i><span>归位</span></button>`;
+  return `
+    <div class="fence-banner ${banner.kind}" id="fenceBanner" role="region" aria-label="桌面格子">
+      <span class="fence-banner-icon"><i data-lucide="grid-3x3"></i></span>
+      <div class="fence-banner-copy"><strong>${esc(banner.title)}</strong><span>${esc(banner.text)}</span></div>
+      <div class="fence-banner-actions">${actions}</div>
+    </div>`;
+}
+
+// 就地更新那张卡片：不重画网格。
+function syncFenceBanner() {
+  const tiles = document.querySelector(".launcher-tiles");
+  if (!tiles) return;
+  const current = tiles.querySelector(".fence-banner");
+  const next = fenceBannerMarkup();
+  if (current) {
+    if (!next) current.remove();
+    else current.outerHTML = next;
+  } else if (next) {
+    tiles.insertAdjacentHTML("afterbegin", next);
+  }
+  drawActionIcons();
+}
+
+// ---------- 搜索框里的 GGDesk 自己的动作 ----------
+// 打「整理桌面」「桌面格子」直接出动作，和算式、网址那些直达结果一样，不用记着去哪儿点。
+const QUICK_APP = { organize: -11, desktop: -12, restore: -13 };
+const APP_ACTIONS = [
+  { action: "organize", label: "整理桌面图标", detail: "把桌面上的图标按类型归进格子", icon: "grid-3x3",
+    aliases: ["整理桌面", "桌面整理", "桌面图标", "归位桌面", "zhenglizhuomian", "zlzm", "organizedesktop", "tidydesktop"] },
+  { action: "desktop", label: "打开桌面格子", detail: "看现状、归位新图标、恢复整理前的位置", icon: "grid-3x3",
+    aliases: ["桌面格子", "桌面盒", "zhuomiangezi", "fence", "fences", "desktopfence"] },
+  { action: "restore", label: "恢复桌面图标位置", detail: "把图标放回整理之前的位置", icon: "rotate-ccw",
+    aliases: ["恢复桌面", "桌面恢复", "huifuzhuomian"] },
+];
+
+function appActionsFor(query) {
+  const needle = String(query || "").trim().toLowerCase().replace(/\s+/g, "");
+  if (!needle) return [];
+  const fence = state.fence;
+  return APP_ACTIONS.filter((action) => {
+    // 没什么可恢复的时候不出「恢复」。
+    if (action.action === "restore" && !(fence?.hasLayout && fence.hasBackup)) return false;
+    return action.aliases.some((alias) => alias.startsWith(needle) || needle.startsWith(alias));
+  }).map((action) => ({
+    id: QUICK_APP[action.action],
+    name: action.label,
+    detail: action.detail,
+    tooltip: action.detail,
+    symbol: action.icon,
+    quick: { kind: "app", action: action.action },
+  }));
+}
+
+async function runAppAction(action) {
+  if (action === "desktop") await setView(DESKTOP_VIEW);
+  else if (action === "restore") await restoreDesktopIconsAction();
+  else await organizeDesktopIconsAction();
 }
 
 // 鼠标边角：四个角和能选的动作，和后端的 hotCorners / cornerActions 一致。
@@ -2011,7 +2490,7 @@ function cornerActionName(action) {
   return CORNER_ACTIONS.find(([id]) => id === action)?.[1] || action;
 }
 
-// 「桌面与鼠标」页的鼠标边角一块。改哪一项都马上存、马上生效。
+// 「鼠标边角」页。改哪一项都马上存、马上生效。
 function cornerPanel() {
   const corner = state.corner || { enabled: false, delayMs: 300, actions: {} };
   const armed = HOT_CORNERS.filter(([id]) => corner.actions[id] && corner.actions[id] !== "none").length;
@@ -2033,6 +2512,8 @@ function cornerPanel() {
           <small class="field-hint">手快的人用 100～200 毫秒，容易误触就用 500 以上。</small>
         </label>
       </div>
+      <div class="corner-screen">
+        <span class="corner-screen-hint">${corner.enabled ? `鼠标停到角上满 ${Number(corner.delayMs)} 毫秒就算` : "给一个角挑个动作"}</span>
       <div class="corner-grid">
         ${HOT_CORNERS.map(([id, title]) => `
           <label title="鼠标停到屏幕${title}上时做什么">
@@ -2042,6 +2523,7 @@ function cornerPanel() {
             </select>
           </label>
         `).join("")}
+      </div>
       </div>
       <dl>
         <dt>怎么才算</dt><dd>鼠标离屏幕的角横向、纵向都不超过几个像素，并且连续停够上面的时长。触发一次之后，要离开那个角再回来才会再触发；按着鼠标拖东西经过角上不算。</dd>
@@ -2094,8 +2576,12 @@ async function saveCornerSettingsFromForm(target) {
   }
 }
 
+// 「关于」：是什么、哪一版、有没有更新。数据文件的位置在「数据管理」页，这里不再重复一遍。
+const PROJECT_URL = "https://github.com/LceAn/GGDesk";
+
 function aboutView() {
   const total = state.overview?.total ?? 0;
+  const categoryCount = Math.max(0, (state.overview?.categories?.length ?? 1) - 1);
   return `
     ${header("关于", "GGDesk Go 长期维护版。")}
     <section class="panel about-panel">
@@ -2108,13 +2594,14 @@ function aboutView() {
         <span class="about-version">v${esc(state.overview?.version || "1.0.0")}</span>
       </div>
       <div class="about-grid">
+        <div class="about-item"><div class="about-key">项目主页</div><div class="about-val about-links"><a href="${PROJECT_URL}" data-open-url="${PROJECT_URL}">github.com/LceAn/GGDesk<i data-lucide="external-link"></i></a></div></div>
         <div class="about-item"><div class="about-key">运行时</div><div class="about-val">Go + Wails v2 · WebView2</div></div>
-        <div class="about-item"><div class="about-key">数据规模</div><div class="about-val">${total} 个快捷方式 · ${Math.max(0, (state.overview?.categories?.length ?? 1) - 1)} 个分类</div></div>
-        <div class="about-item"><div class="about-key">数据库</div><div class="about-val about-path">${esc(state.overview?.dbPath || "")}</div></div>
-        <div class="about-item"><div class="about-key">配置文件</div><div class="about-val about-path">${esc(state.settings?.paths?.configFile || "")}</div></div>
+        <div class="about-item"><div class="about-key">数据规模</div><div class="about-val">${Number(total)} 个快捷方式 · ${categoryCount} 个分类</div></div>
       </div>
       <div class="button-row about-actions">
-        <button class="ghost" id="quitApp"><i data-lucide="power"></i><span>退出程序</span></button>
+        <button class="ghost" id="openLogsDir"><i data-lucide="folder-open"></i><span>打开日志目录</span></button>
+        <button class="ghost" id="openConfigDir"><i data-lucide="folder-input"></i><span>打开配置目录</span></button>
+        <button class="ghost about-quit" id="quitApp" title="退出 GGDesk：热键和托盘图标都会消失，下次开机自启或手动打开才回来"><i data-lucide="power"></i><span>退出程序</span></button>
       </div>
     </section>
     ${updatePanel()}
@@ -2377,6 +2864,10 @@ async function handleClick(event) {
       renderShortcutCategoryMenu(menu, item);
       return;
     }
+    if (action === "copy-list" && item) {
+      renderShortcutCopyMenu(menu, item);
+      return;
+    }
     if (action === "menu-back" && item) {
       renderShortcutMainMenu(menu, item);
       return;
@@ -2389,6 +2880,34 @@ async function handleClick(event) {
       } catch (error) {
         showToast(readableError(error), "error");
       }
+    }
+    return;
+  }
+
+  // 扫描结果上的分类：点开是分类清单，选中的就是加入启动页时归进的分类。
+  // 得排在下面那句 closeShortcutMenu() 前面：清单是记在菜单上的，菜单一关就找不着是给哪一条改分类了。
+  const scanCategory = event.target.closest("[data-scan-category]");
+  if (scanCategory) {
+    openScanCategoryMenu(Number(scanCategory.dataset.scanCategory), scanCategory);
+    return;
+  }
+  const scanCategoryPick = event.target.closest("[data-scan-category-pick]");
+  if (scanCategoryPick) {
+    const item = state.scanResults[Number(document.querySelector("#shortcutMenu")?.dataset.scanIndex)];
+    closeShortcutMenu();
+    if (item && scanCategoryPick.dataset.scanCategoryPick) {
+      item.category = scanCategoryPick.dataset.scanCategoryPick;
+      renderScanResults();
+    }
+    return;
+  }
+  const externalLink = event.target.closest("[data-open-url]");
+  if (externalLink) {
+    event.preventDefault();
+    try {
+      await OpenURL(externalLink.dataset.openUrl);
+    } catch (error) {
+      showToast(readableError(error), "error");
     }
     return;
   }
@@ -2549,7 +3068,7 @@ async function handleClick(event) {
   const categoryChip = event.target.closest("[data-category-filter]");
   if (categoryChip) {
     state.selectedCategory = categoryChip.dataset.categoryFilter;
-    state.activeIndex = 0;
+    state.activeIndex = state.query.trim() ? 0 : -1;
     try {
       await loadShortcuts();
     } catch (error) {
@@ -2606,17 +3125,25 @@ async function handleClick(event) {
     } else if (id === "clearSearch") {
       state.query = "";
       state.bufferOwnsQuery = false;
-      state.activeIndex = 0;
+      state.activeIndex = -1;
       await loadShortcuts();
       focusLauncherKeys();
     } else if (id === "resetFilters") {
       state.query = "";
       state.bufferOwnsQuery = false;
       state.selectedCategory = "全部";
-      state.activeIndex = 0;
+      state.activeIndex = -1;
       await loadShortcuts();
       focusLauncherKeys();
     } else if (id === "scanButton") await runScan();
+    else if (id === "outputToggle") {
+      const section = document.querySelector("#outputSection");
+      if (section) {
+        section.open = true;
+        section.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        document.querySelector("#outputPathInput")?.focus({ preventScroll: true });
+      }
+    }
     else if (id === "stopScan") await stopScan();
     else if (id === "addScanButton") await addScanResults();
     else if (id === "generateButton") await generateShortcuts();
@@ -2636,12 +3163,32 @@ async function handleClick(event) {
     else if (id === "dedupAnalyze") await analyzeDuplicates();
     else if (id === "dedupClean") await cleanDuplicates();
     else if (id === "saveRules") await saveRules();
+    else if (id === "rulesRevert") {
+      state.rulesDraft = null;
+      render();
+      showToast("已经放下了没保存的修改");
+    }
     else if (id === "refreshData") await refreshAll();
     else if (id === "fenceOrganize") await organizeDesktopIconsAction();
+    else if (id === "fenceTidy") await tidyDesktopIconsAction();
     else if (id === "fenceRestore") await restoreDesktopIconsAction();
+    else if (id === "fencePeek") await peekDesktopAction();
+    else if (id === "fenceBannerOpen") await setView(DESKTOP_VIEW);
+    else if (id === "fenceBannerOrganize") await organizeDesktopIconsAction();
+    else if (id === "fenceBannerTidy") await tidyDesktopIconsAction();
+    else if (id === "fenceBannerDismiss") {
+      try {
+        localStorage.setItem(fenceNudgeKey, "1");
+      } catch (_) {
+        // 隐私模式写不进去：这次先藏掉，下次启动再提醒一遍。
+        state.fenceBannerHidden = true;
+      }
+      syncFenceBanner();
+    }
     else if (id === "fenceRefresh") {
-      await Promise.all([loadFenceState(), loadCornerSettings()]);
-      render();
+      await loadFenceState();
+      if (state.view === DESKTOP_VIEW) render();
+      else syncFenceBanner();
     }
     else if (id === "backupData") await backupData();
     else if (id === "exportData") await exportData();
@@ -2651,7 +3198,7 @@ async function handleClick(event) {
     else if (id === "updateInstall") await downloadAndInstallUpdateAction();
     else if (id === "updatePage") await openUpdatePageAction();
     else if (id === "resetData") await resetData();
-    else if (id === "vacuumDB" || id === "vacuumInline") await vacuumDB();
+    else if (id === "vacuumDB") await vacuumDB();
     else if (id === "checkBroken") await checkBroken();
     else if (id === "cleanBroken") await cleanBroken();
     else if (id === "openBackupsDir") await OpenBackupsDir();
@@ -2693,19 +3240,27 @@ async function setView(view) {
   // loadShortcuts / loadOutputPreview 结束时自己重绘；数据管理的三个加载函数不画，要在这里补一次。
   // 其余设置页没有异步加载，上面的 renderShell() 已经画好——别再画一遍：设置中心的大表画一次要上百毫秒，
   // 之前每进一个设置页都连画两遍。
-  let needsPaint = state.view === "data" || state.view === "desktop" || state.view === "ai" || state.view === "about";
+  let needsPaint = state.view === "data" || state.view === DESKTOP_VIEW || state.view === "ai" || state.view === "about" || state.view === "corners";
   try {
     if (state.view === "quick") {
       await loadShortcuts();
-    } else if (state.view === "output") {
+      // 主页上那张桌面格子的卡片跟着桌面的现状走（整理过了没有、有没有新图标掉在格子外）。
+      if (state.fenceLoaded) await refreshFenceBanner();
+    } else if (state.view === "library") {
+      await loadLibraryRows();
+      needsPaint = true;
+    } else if (state.view === "corners") {
+      await loadCornerSettings();
+    } else if (state.view === "scan") {
+      // 输出目录并进了这一页：进来时顺手看一眼目录里已经有哪些快捷方式（只更新那一块，不重画整页）。
       await loadOutputPreview(false);
     } else if (state.view === "ai") {
       await loadAISettings();
     } else if (state.view === "data") {
       state.broken = null;
       await Promise.all([loadOverview(), loadSettings(), loadBackups()]);
-    } else if (state.view === "desktop") {
-      await Promise.all([loadFenceState(), loadCornerSettings()]);
+    } else if (state.view === DESKTOP_VIEW) {
+      await loadFenceState();
     } else if (state.view === "about") {
       await loadUpdateState();
     }
@@ -2742,7 +3297,7 @@ async function handleChange(event) {
   } else if (target.dataset.scanIndex !== undefined) {
     const item = state.scanResults[Number(target.dataset.scanIndex)];
     if (item) item.selected = target.checked;
-    render();
+    syncScanSelection(target);
   } else if (target.id === "scanStartMenu") {
     state.includeStartMenu = target.checked;
     await persistSetting("scan_include_start_menu", target.checked ? "true" : "false");
@@ -2764,9 +3319,10 @@ async function handleChange(event) {
   } else if (target.classList.contains("dedup-del")) {
     syncDedupRow(target.closest(".dedup-item"));
   } else if (target.dataset.rule !== undefined) {
-    // 只更新开关旁的状态文字，避免整体重绘丢失未保存的列表编辑内容。
+    // 只更新开关旁的状态文字；修改记进 rulesDraft，窗口底下的操作条跟着出来。
     const statusText = target.closest(".checkline")?.querySelector("span");
     if (statusText) statusText.textContent = target.checked ? "已启用" : "已停用";
+    captureRulesDraft();
   } else if (target.classList.contains("row-category")) {
     await UpdateShortcutCategory(Number(target.dataset.id), target.value);
     await refreshAll();
@@ -2858,7 +3414,8 @@ async function handleChange(event) {
   } else if (target.id === "settingFenceColumns") {
     try {
       await SetDesktopFenceColumns(Number(target.value));
-      if (state.fence) state.fence.columns = Number(target.value);
+      await loadFenceState();
+      if (state.view === DESKTOP_VIEW) render();
       showToast("下次整理时按新的列数排");
     } catch (error) {
       showToast(readableError(error), "error");
@@ -2870,7 +3427,8 @@ async function handleInput(event) {
   if (event.target.id === "searchBox") {
     state.query = event.target.value;
     state.bufferOwnsQuery = false;
-    state.activeIndex = 0;
+    // 搜索框清空之后不再选中任何一格（和一开始一样）；有搜索词时选中第一项。
+    state.activeIndex = state.query.trim() ? 0 : -1;
     try {
       // 静默刷新：边打字边出结果，网格不闪骨架屏。
       await loadShortcuts({ preserveLayout: true, quiet: true });
@@ -2891,6 +3449,8 @@ async function handleInput(event) {
     state.dedupThreshold = Number(event.target.value) || 0.6;
     const output = document.querySelector("#dedupThresholdValue");
     if (output) output.value = state.dedupThreshold;
+  } else if (event.target.classList.contains("list-editor")) {
+    captureRulesDraft();
   } else if (event.target.id === "settingIconSize") {
     state.iconSize = Math.max(36, Math.min(64, Number(event.target.value) || 48));
     applyLauncherSize();
@@ -3143,8 +3703,7 @@ function renderShortcutMainMenu(menu, item) {
     ${contextMenuButton("launch-admin", "shield-check", "以管理员身份运行", { disabled: !canElevate, title: canElevate ? "" : isURL ? "网页快捷方式不支持管理员启动" : isFolder ? "文件夹不支持管理员启动" : isSystem ? "系统命令不支持管理员启动" : "此快捷方式不支持管理员启动" })}
     <div class="shortcut-menu-separator"></div>
     ${contextMenuButton("locate", "folder-open", isFolder ? "定位文件夹" : "打开文件位置", { disabled: !fileTarget || isURL || isSystem, title: isURL ? "网页快捷方式没有文件位置" : isSystem ? "系统命令没有文件位置" : "" })}
-    ${contextMenuButton("copy-path", "copy", "复制目标路径", { disabled: !target || isSystem })}
-    ${contextMenuButton("copy-name", "copy", "复制名称")}
+    ${contextMenuButton("copy-list", "copy", "复制", { trailingIcon: "chevron-right" })}
     ${contextMenuButton("pin", item.pinned ? "pin-off" : "pin", item.pinned ? "取消固定" : "固定到最前")}
     ${contextMenuButton("taskbar-pin", "panel-bottom", "固定到任务栏", { disabled: !canTaskbarPin, title: canTaskbarPin ? "" : taskbarPinUnavailableTitle(item) })}
     <div class="shortcut-menu-separator"></div>
@@ -3214,6 +3773,23 @@ function renderShortcutCategoryMenu(menu, item) {
   showShortcutMenu(menu);
 }
 
+// 右键菜单的「复制」子菜单：目标路径、名称。两项并成一项，菜单短一行——窗口拉到最矮时最后一项才不会被截掉。
+function renderShortcutCopyMenu(menu, item) {
+  if (!menu || !item) return;
+  const target = shortcutTarget(item);
+  const isSystem = item.sourceType === "system";
+  menu.dataset.mode = "copy";
+  menu.innerHTML = `
+    <div class="shortcut-menu-subhead">
+      <button type="button" class="shortcut-menu-back" data-context-action="menu-back" title="返回" aria-label="返回"><i data-lucide="arrow-left"></i></button>
+      <span>复制</span>
+    </div>
+    ${contextMenuButton("copy-path", "copy", "目标路径", { disabled: !target || isSystem, title: isSystem ? "系统命令没有目标路径" : "" })}
+    ${contextMenuButton("copy-name", "copy", "名称")}
+  `;
+  showShortcutMenu(menu);
+}
+
 function contextMenuButton(action, icon, label, options = {}) {
   const disabled = options.disabled ? "disabled" : "";
   const danger = options.danger ? " is-danger" : "";
@@ -3256,6 +3832,7 @@ function closeShortcutMenu() {
     menu.innerHTML = "";
     menu.removeAttribute("data-id");
     menu.removeAttribute("data-mode");
+    menu.removeAttribute("data-scan-index");
   }
   document.querySelector(".launcher-result.context-open")?.classList.remove("context-open");
 }
@@ -3470,53 +4047,53 @@ function openHelpDialog() {
   if (!dialog) return;
   const previousFocus = document.activeElement;
   const groups = [
-    ["全局", [
-      [state.hotkeyEnabled ? (state.settings?.settings?.hotkey || "Ctrl+Alt+G") : "全局热键已停用", "显示 / 隐藏窗口（可在设置中录制或停用）"],
-      ["右键图标 → 设置热键…", "给某个应用单独设一个全局热键，按下即启动"],
-      ["Esc", "收起窗口（搜索打开时先清词 / 关搜索）"],
-      ["Ctrl+K 或 /", "打开搜索"],
-      ["直接打字", "输入即搜"],
-      ["输入算式", "直接出结果，回车复制（如 12*34、100+8%）"],
-      ["输入网址", "回车用浏览器打开（如 example.com）"],
-      ["输入单位换算", "直接出结果，回车复制（如 10km to mi、1公斤 转 磅）"],
-      ["> 命令", "在命令提示符里运行（如 > ipconfig /all）"],
-      ["关键字 内容", "直接在某个网站里搜索（空白处右键「添加网页搜索」）"],
-      ["? 文件名", "按文件名找文件，回车打开（需要 Everything 在后台运行）"],
-      ["@ 关键词", "切换窗口：列出开着的窗口，接着输入筛选"],
-      ["右键分类名 → 启动全部", "一键打开这个分类里的所有程序"],
-      ["右键图标 → 设置别名…", "给搜索加几个关键词（支持拼音）"],
-      ["空白处右键 → 添加系统命令", "关机、锁屏、任务管理器、设置页"],
-      ["↑ ↓ ← →", "在网格中移动选中项，Enter 启动"],
-      ["Ctrl+1..9", "直启当前排序的第 1~9 项"],
-      ["F1（或输入了内容后的 ?）", "本帮助"],
+    ["呼出与收起", [
+      [state.hotkeyEnabled ? (state.settings?.settings?.hotkey || "Ctrl+Alt+G") : "全局热键已停用", "呼出 GGDesk（在「常规」页里改或停用）"],
+      ["Esc", "有搜索词先清空；没有就收起窗口"],
+      ["Ctrl+K 或 /", "把焦点放进搜索框，可以用输入法打中文"],
+      ["直接打字", "输入即搜，中文名可以打拼音（wx 找微信）"],
+      ["F1", "这份帮助"],
     ]],
-    ["图标聚焦时", [
-      ["Enter / 空格", "启动"],
-      ["Delete", "移除（可撤销）"],
-      ["F2", "重命名"],
-      ["菜单键 / Shift+F10", "右键菜单"],
+    ["搜索框直达", [
+      ["算式 / 单位换算", "直接出结果，回车复制（12*34、100+8%、10km to mi）"],
+      ["网址", "回车用浏览器打开（example.com）"],
+      ["关键字 内容", "直接在某个网站里搜（gh wails）"],
+      ["> 命令", "在命令提示符里运行（> ipconfig /all）"],
+      ["? 文件名", "找文件，回车打开（需要 Everything 在后台运行）"],
+      ["@ 关键词", "列出开着的窗口，回车切过去"],
+      ["整理桌面", "GGDesk 自己的功能也能搜：整理桌面图标、打开桌面格子"],
     ]],
-    ["鼠标", [
+    ["图标与分类", [
       ["单击图标", "启动"],
-      ["右键图标", "管理菜单"],
-      ["拖拽图标到分类", "移动分类"],
-      ["自定义排序下拖拽", "调整顺序"],
-      ["拖入 exe/lnk 文件", "直接入库"],
+      ["右键图标", "管理菜单：管理员运行、固定、任务栏、别名、热键……"],
+      ["拖到分类上", "移动分类"],
+      ["手动排序下拖拽", "调整顺序"],
+      ["拖入 exe / lnk 文件", "直接加进启动页"],
+      ["空白处右键", "添加快捷方式、网页搜索、系统命令"],
+      ["右键分类名", "启动这个分类里的全部程序"],
+    ]],
+    ["键盘", [
+      ["↑ ↓ ← →", "在网格里移动选中项"],
+      ["Enter", "启动选中的那一项"],
+      ["Ctrl+1..9", "直接启动当前排序的第 1～9 项"],
+      ["Ctrl+,", "打开设置"],
+      ["图标上：Delete / F2", "移除（可撤销）/ 重命名"],
+      ["图标上：菜单键", "右键菜单"],
       ["双击标题栏", "最大化 / 还原"],
     ]],
   ];
   dialog.innerHTML = `
-    <div class="shortcut-dialog-card is-wide" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="shortcut-dialog-card is-wide is-help" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
       <div class="shortcut-dialog-heading">
-        <span class="shortcut-dialog-icon"><i data-lucide="info"></i></span>
+        <span class="shortcut-dialog-icon"><i data-lucide="help-circle"></i></span>
         <div>
           <h2 id="helpTitle">快捷键</h2>
-          <p>启动页可全程键盘操作。</p>
+          <p>启动页可以全程用键盘操作。</p>
         </div>
       </div>
       <div class="help-groups">
-        ${groups.map(([title, items]) => `
-          <section class="help-group">
+        ${groups.map(([title, items], column) => `
+          <section class="help-group help-col-${column % 2 === 0 ? "a" : "b"}">
             <h3>${esc(title)}</h3>
             <dl>${items.map(([key, desc]) => `<dt><kbd>${esc(key)}</kbd></dt><dd>${esc(desc)}</dd>`).join("")}</dl>
           </section>
@@ -4261,7 +4838,7 @@ function openPropertiesDialog(item) {
 
   const onClick = (event) => {
     event.stopPropagation();
-    if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) {
+    if (event.target === dialog || event.target?.closest?.("[data-dialog-cancel]")) {
       dialog.hidden = true;
       dialog.innerHTML = "";
       dialog.removeEventListener("click", onClick);
@@ -4689,15 +5266,127 @@ function renderScanResults() {
   persistScanSession();
   body.innerHTML = scanTable();
   drawActionIcons();
+  scheduleScanIcons();
   const count = document.querySelector("#scanResultCount");
   if (count) {
     count.textContent = state.scanResults.length
       ? `已选择 ${selectedScanCount()} / ${state.scanResults.length}`
       : "扫描结果会显示在这里";
   }
+  syncScanFooter();
   document.querySelectorAll("[data-scan-select-all], [data-scan-clear]").forEach((button) => {
     button.disabled = !state.scanResults.length;
   });
+}
+
+// 勾选扫描结果：只改那一行和几处计数，不重画整页——两百多行的列表，以前每勾一下就整页重画一遍。
+function syncScanSelection(checkbox) {
+  const item = state.scanResults[Number(checkbox.dataset.scanIndex)];
+  checkbox.closest(".scan-result-item")?.classList.toggle("is-selected", Boolean(item?.selected));
+  const count = document.querySelector("#scanResultCount");
+  const total = state.scanResults.length;
+  if (count) count.textContent = total ? `已选择 ${selectedScanCount()} / ${total}` : "扫描结果会显示在这里";
+  syncScanFooter();
+  persistScanSession();
+}
+
+// 扫描页脚上「加入启动页」的数字和两颗按钮的可用状态跟着勾选数走。
+function syncScanFooter() {
+  const selected = selectedScanCount();
+  const add = document.querySelector("#addScanButton");
+  if (add) {
+    add.disabled = !selected;
+    (add.querySelector("span") || add).textContent = selected ? `加入启动页（${selected}）` : "加入启动页";
+  }
+  const generate = document.querySelector("#generateButton");
+  if (generate) generate.disabled = !selected;
+}
+
+// 扫描结果上的分类：点一下列出全部分类，选中的就是加入启动页时归进的分类（以前只能加进去以后再到表里改）。
+function openScanCategoryMenu(index, anchor) {
+  const item = state.scanResults[index];
+  const menu = document.querySelector("#shortcutMenu");
+  if (!item || !menu) return;
+  closeShortcutMenu();
+  const current = item.category || "默认";
+  const rect = anchor.getBoundingClientRect();
+  menu.dataset.id = "";
+  menu.dataset.scanIndex = String(index);
+  menu.dataset.mode = "scan-category";
+  menu.dataset.anchorX = String(Math.round(rect.right));
+  menu.dataset.anchorY = String(Math.round(rect.bottom + 4));
+  menu.innerHTML = `
+    <div class="shortcut-menu-name" title="${esc(item.name)}">归进哪个分类</div>
+    <div class="shortcut-menu-category-list">
+      ${state.categories.filter((category) => category !== "全部").map((category) => `
+        <button type="button" role="menuitemradio" aria-checked="${current === category}" data-scan-category-pick="${esc(category)}">
+          <span class="shortcut-menu-icon"><i data-lucide="folder-input"></i></span>
+          <span>${esc(category)}</span>
+          ${current === category ? `<i class="shortcut-menu-check" data-lucide="check"></i>` : `<span></span>`}
+        </button>`).join("")}
+    </div>`;
+  showShortcutMenu(menu);
+}
+
+// 扫描结果里的真图标：和启动页走同一条取图管线、共用一份缓存，画出来的是启动页上看到的那张图
+// （以前这里只有名字的两个首字母）。结果每 150 毫秒来一批，等列表停稳了再取；只取框里看得见的，滚动时接着取。
+let scanIconObserver = null;
+let scanIconTimer = 0;
+
+function scheduleScanIcons() {
+  scanIconObserver?.disconnect();
+  scanIconObserver = null;
+  clearTimeout(scanIconTimer);
+  scanIconTimer = setTimeout(observeScanIcons, 220);
+}
+
+function observeScanIcons() {
+  scanIconObserver?.disconnect();
+  scanIconObserver = null;
+  if (typeof GetIconBase64 !== "function") return;
+  const list = document.querySelector(".scan-list");
+  const slots = [...document.querySelectorAll(".scan-result-icon[data-scan-icon]")];
+  if (!slots.length) return;
+  if (typeof IntersectionObserver === "undefined" || !list) {
+    slots.forEach((slot, position) => loadScanIcon(slot, position * 40));
+    return;
+  }
+  scanIconObserver = new IntersectionObserver((entries) => {
+    let delay = 0;
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      scanIconObserver?.unobserve(entry.target);
+      loadScanIcon(entry.target, delay);
+      delay += 40;
+    }
+  }, { root: list, rootMargin: "200px" });
+  slots.forEach((slot) => scanIconObserver.observe(slot));
+}
+
+function loadScanIcon(slot, delay) {
+  if (slot.dataset.iconDone) return;
+  slot.dataset.iconDone = "1";
+  const item = state.scanResults[Number(slot.dataset.scanIcon)];
+  if (!item) return;
+  const key = iconKey(item);
+  const paint = (icon) => {
+    // 这一行可能已经被重画掉了。
+    if (!icon || !slot.isConnected) return;
+    slot.classList.add("native-icon");
+    slot.innerHTML = `<img class="app-icon-img" alt="" loading="lazy" decoding="async" src="${esc(icon)}"><span class="icon-fallback ${toneFor(item.category)}">${initials(item.name)}</span>`;
+  };
+  if (Object.prototype.hasOwnProperty.call(state.iconCache, key)) return paint(state.iconCache[key]);
+  setTimeout(() => {
+    if (!slot.isConnected) return;
+    GetIconBase64(item.exePath || "", item.lnkPath || "", item.sourceType || "", item.name || "")
+      .then((icon) => {
+        state.iconCache[key] = icon || "";
+        paint(icon || "");
+      })
+      .catch(() => {
+        state.iconCache[key] = "";
+      });
+  }, delay);
 }
 
 // 进度事件每秒可能来好几次，直接改文本节点，避免整页重绘打断输入和滚动。
@@ -4926,9 +5615,11 @@ function handleAIClassifyProgress(progress) {
   label.textContent = `已完成 ${done}/${total} 批${writing}`;
 }
 
+// 「用默认目录」：把默认的输出目录填进输入框，点「保存目录」才存下来。
 async function resolveOutput() {
-  state.outputPath = await ResolveOutputPath(document.querySelector("#outputPathInput")?.value || "");
-  render();
+  state.outputPath = await ResolveOutputPath("");
+  syncOutputLabels();
+  showToast("已填回默认目录，点「保存目录」保存");
 }
 
 
@@ -4938,9 +5629,8 @@ async function pickOutputFolder() {
     const picked = await withNativeDialog(() => PickOutputFolder());
     if (!picked) return;
     state.outputPath = picked;
-    const input = document.querySelector("#outputPathInput");
-    if (input) input.value = picked;
-    showToast("输出目录已选择，记得保存");
+    syncOutputLabels();
+    showToast("输出目录已选择，记得点「保存目录」");
   } catch (error) {
     showToast(readableError(error), "error");
   }
@@ -4950,13 +5640,19 @@ async function saveOutput() {
   state.outputPath = document.querySelector("#outputPathInput")?.value || "";
   await SaveOutputPath(state.outputPath);
   await loadSettings();
-  showToast("输出路径已保存");
+  syncOutputLabels();
+  showToast("输出目录已保存");
 }
 
 async function loadOutputPreview(showMessage) {
-  state.outputPreview = await PreviewOutputShortcuts(state.outputPath || state.settings?.settings?.output_path || "");
+  state.outputPreview = (await PreviewOutputShortcuts(state.outputPath || state.settings?.settings?.output_path || "")) || [];
   if (showMessage) showToast(`预览 ${state.outputPreview.length} 项`);
-  render();
+  // 扫描页里那一块只更新它自己，别把结果列表重画一遍。
+  const section = document.querySelector("#outputSectionBody");
+  if (section) {
+    section.innerHTML = outputSectionBody();
+    drawActionIcons();
+  } else render();
 }
 
 async function analyzeDuplicates() {
@@ -5012,6 +5708,8 @@ async function saveRules() {
   });
   await SaveSettingsBundle(bundle);
   state.settings = bundle;
+  state.rulesDraft = null;
+  syncRulesDock();
   showToast("规则已保存");
 }
 
@@ -5277,23 +5975,6 @@ function table(headers, rows, className = "") {
   `;
 }
 
-function ruleSwitch(key, label, description = "", icon = "sliders-horizontal") {
-  const checked = (state.settings?.rules?.[key] ?? "true") === "true";
-  return `<div class="panel rule-card">
-    <div class="panel-heading"><span class="panel-icon"><i data-lucide="${icon}"></i></span><div><h2>${esc(label)}</h2>${description ? `<p>${esc(description)}</p>` : ""}</div></div>
-    <label class="checkline rule-toggle"><input data-rule="${key}" type="checkbox" ${checked ? "checked" : ""}> <span>${checked ? "已启用" : "已停用"}</span></label>
-  </div>`;
-}
-
-function listEditor(key, label, icon, values = []) {
-  return `
-    <div class="panel">
-      <div class="panel-heading"><span class="panel-icon"><i data-lucide="${icon}"></i></span><div><h2>${esc(label)}</h2><p>每行一条，保存后生效。</p></div></div>
-      <textarea class="list-editor" data-list="${key}" rows="8">${esc((values || []).join("\n"))}</textarea>
-    </div>
-  `;
-}
-
 function appIcon(name, category, icon = "", id = "") {
   const slot = id ? ` data-icon-slot="${esc(id)}"` : "";
   if (icon) {
@@ -5545,6 +6226,7 @@ function handleWindowFocus() {
   state.bufferOwnsQuery = false;
   if (state.nativeDialogOpen) return;
   refreshAfterLaunch();
+  refreshFenceIfStale();
 }
 
 // 热键唤出：收起残留菜单、把键盘焦点交给结果区，并刷新启动记录。
@@ -5554,6 +6236,7 @@ function handleWindowShown() {
   state.bufferOwnsQuery = false;
   focusLauncherKeys();
   refreshAfterLaunch();
+  refreshFenceIfStale();
 }
 
 function openSearch() {

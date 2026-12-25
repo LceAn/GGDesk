@@ -67,12 +67,14 @@ func appendListToFile(path, value string) error {
 }
 
 var defaultSettings = map[string]string{
-	"last_scan_path":       "",
-	"output_path":          "",
-	"window_geometry":      "",
-	"theme":                "light",
-	"is_first_run":         "true",
-	"launcher_icon_size":   "72",
+	"last_scan_path":  "",
+	"output_path":     "",
+	"window_geometry": "",
+	"theme":           "light",
+	"is_first_run":    "true",
+	// launcher_icon_size 的默认值和界面上的滑块（36～64）对得上：以前写的是 72，界面会悄悄收成 64，
+	// 配置文件里却一直记着一个界面上调不出来的数。
+	"launcher_icon_size":   "64",
 	"launcher_show_badges": "true",
 	"launcher_sort_by":     "name",
 	"sidebar_collapsed":    "false",

@@ -450,6 +450,113 @@ func TestFenceServiceLiveOrganizeRoundTrip(t *testing.T) {
 	restored = wrong == 0
 }
 
+// 整理过之后再整理是「归位新图标」：不覆盖最初那份备份（恢复才能一路退回去），新图标归进格子；
+// 现状里带着桌面的量法和每个图标的位置（界面照着画缩略的桌面），掉在格子外的图标数得出来。
+func TestFenceServiceReorganizeKeepsOriginalBackupAndTidiesNewcomers(t *testing.T) {
+	view, original := sampleDesktop(t)
+	service, _, _ := newFenceTestService(t, view)
+	// 还没整理过：现状里带着「整理之后会是什么样」——四个格子、一个图标都没挪。
+	before := service.state()
+	if len(before.Plan) != 4 || before.Plan[0].Kind != "shortcut" || before.Plan[0].Count != 3 || len(view.moves) != 0 || len(before.Boxes) != 0 {
+		t.Errorf("整理之前的预览不对：%+v（挪了 %d 次）", before.Plan, len(view.moves))
+	}
+	if _, err := service.organize(); err != nil {
+		t.Fatal(err)
+	}
+
+	state := service.state()
+	if state.Grid.SpacingX != 76 || state.Grid.SpacingY != 84 || state.Grid.OriginX != 22 || state.Grid.OriginY != 2 || state.Grid.Width != 1920 || state.Grid.Height <= 0 || state.Grid.Height > 1080 {
+		t.Errorf("现状里的桌面量法不对：%+v", state.Grid)
+	}
+	if len(state.Icons) != 7 || state.Icons[0].Kind != "system" || state.Icons[0].Name != "此电脑" || state.Icons[0].X <= 0 {
+		t.Errorf("现状里没有带上图标和位置：%+v", state.Icons)
+	}
+	if state.Stray != 0 {
+		t.Errorf("刚整理完不该有图标掉在外面：%d", state.Stray)
+	}
+	if state.Plan == nil || len(state.Plan) != 0 {
+		t.Errorf("已经整理过了就不该再给「整理之后」的预览：%+v", state.Plan)
+	}
+
+	// 整理之后用户又往桌面上存了个快捷方式，正好落在「浏览器」原来的位置上。
+	view.icons = append(view.icons, DesktopIcon{Index: 7, Name: "编辑器", X: 98, Y: 2})
+	if state := service.state(); state.Stray != 1 || len(state.Boxes) != 4 {
+		t.Errorf("新图标掉在格子外，应当数出 1 个：%+v", state)
+	}
+	service.now = func() time.Time { return time.Date(2026, 12, 22, 9, 0, 0, 0, time.Local) }
+	view.moves = nil
+	report, err := service.organize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Moved != 4 || view.crowded != 0 {
+		t.Errorf("归位只该动快捷方式那一格里的 4 个，实际挪了 %d 个、挤到 %d 次", report.Moved, view.crowded)
+	}
+	if state := service.state(); state.Stray != 0 {
+		t.Errorf("归位之后不该还有图标掉在外面：%d", state.Stray)
+	}
+	// 备份还是最初整理之前的那一份，没有被第二次整理改写。
+	backup, err := readDesktopLayoutBackup(service.backupFile)
+	if err != nil || backup.savedAt != "2026-12-21 20:30:00" || len(backup.icons) != 7 {
+		t.Errorf("再整理一次之后备份变了：%v %+v", err, backup)
+	}
+
+	// 恢复：原来的 7 个回到最初的位置，新图标不挡道（挪到旁边的空位上）。
+	restored, err := service.restore()
+	if err != nil || restored != 7 {
+		t.Fatalf("恢复：%d 个，err=%v", restored, err)
+	}
+	if view.crowded != 0 {
+		t.Errorf("恢复时有 %d 次挪动落到了别的图标占着的位置上", view.crowded)
+	}
+	for i, icon := range view.icons[:7] {
+		if icon.X != original[i].X || icon.Y != original[i].Y {
+			t.Errorf("图标 %q 回到了 (%d,%d)，原来是 (%d,%d)", icon.Name, icon.X, icon.Y, original[i].X, original[i].Y)
+		}
+	}
+	// 让开的位置是离它最近的空格子：上一行左边那一格（(22,2) 和 (98,2) 都是别人要回去的位置）。
+	if newcomer := view.icons[7]; newcomer.X != 22 || newcomer.Y != 170 {
+		t.Errorf("新图标应当让到旁边的空位 (22,170)，实际在 (%d,%d)", newcomer.X, newcomer.Y)
+	}
+
+	// 恢复之后再整理：桌面已经不在格子里了，这一次的位置重新记成「整理前」。
+	view.moves = nil
+	if _, err := service.organize(); err != nil {
+		t.Fatal(err)
+	}
+	if backup, err := readDesktopLayoutBackup(service.backupFile); err != nil || backup.savedAt != "2026-12-22 09:00:00" || len(backup.icons) != 8 {
+		t.Errorf("恢复之后再整理应当重新备份：%v %+v", err, backup)
+	}
+}
+
+// 还没整理过时现状里带着「整理之后会是什么样」：跟着「每个格子最多几列」变，只是一个算出来的预览，图标一个都不挪。
+func TestFenceServicePlanFollowsColumnSetting(t *testing.T) {
+	view, _ := sampleDesktop(t)
+	view.icons = nil
+	for i := 0; i < 7; i++ {
+		view.icons = append(view.icons, DesktopIcon{Index: i, Name: "微信", X: 22 + (i%5)*76, Y: 2 + (i/5)*84})
+	}
+	service, _, _ := newFenceTestService(t, view)
+	boxWidth := func(cols int) int { return cols*76 + 2*fencePadX }
+	boxHeight := func(rows int) int { return rows*84 + fenceHeaderPX + fencePadTop + fencePadBottom }
+	if plan := service.state().Plan; len(plan) != 1 || plan[0].Kind != "shortcut" || plan[0].Count != 7 || plan[0].W != boxWidth(5) || plan[0].H != boxHeight(2) {
+		t.Errorf("五列时的预览不对：%+v", plan)
+	}
+	if err := service.setColumns(3); err != nil {
+		t.Fatal(err)
+	}
+	if plan := service.state().Plan; len(plan) != 1 || plan[0].W != boxWidth(3) || plan[0].H != boxHeight(3) {
+		t.Errorf("三列时的预览不对：%+v", plan)
+	}
+	if len(view.moves) != 0 {
+		t.Errorf("只是算预览，不该挪图标（挪了 %d 次）", len(view.moves))
+	}
+	view.autoArrange = true
+	if plan := service.state().Plan; plan == nil || len(plan) != 0 {
+		t.Errorf("开着「自动排列图标」时排不了，不该给预览：%+v", plan)
+	}
+}
+
 // 进度：每走一步报一次，最后一步报「全部走完」；整理和恢复各报各的。
 func TestFenceServiceReportsProgress(t *testing.T) {
 	view, _ := sampleDesktop(t)

@@ -74,6 +74,7 @@ const (
 	trayCmdExit     = 2
 	trayCmdPause    = 3
 	trayCmdSettings = 4
+	trayCmdDesktop  = 5
 
 	trayTooltip = "GGDesk\n左键显示主窗口，右键打开菜单"
 )
@@ -85,6 +86,7 @@ var (
 	trayMenuExit        = syscall.StringToUTF16Ptr("退出 GGDesk")
 	trayMenuPause       = syscall.StringToUTF16Ptr("暂停全部热键")
 	trayMenuSettings    = syscall.StringToUTF16Ptr("设置")
+	trayMenuDesktop     = syscall.StringToUTF16Ptr("桌面格子")
 
 	// trayTaskbarCreated 是资源管理器重启后系统广播的消息：收到就得把托盘图标补回去。
 	trayTaskbarCreated = registerTrayTaskbarMessage()
@@ -188,12 +190,13 @@ type trayService struct {
 	// onExit 是菜单里「退出 GGDesk」的动作，由 App 提供（先立「明确要退出」的记号再退出）；没设时直接退出。
 	onExit func()
 
-	// 以下三个由 App 提供；没设时菜单里不出现对应的那一项。
+	// 以下几个由 App 提供；没设时菜单里不出现对应的那一项。
 	// paused 报告热键此刻是不是被手动停着（菜单项打勾用），togglePause 在暂停 / 恢复之间切换，
-	// onSettings 是菜单里的「设置」。
+	// onSettings 是菜单里的「设置」，onDesktop 是「桌面格子」（叫出窗口直接进桌面页）。
 	paused      func() bool
 	togglePause func()
 	onSettings  func()
+	onDesktop   func()
 
 	// summonPosition 读「唤出位置」设置，左键点图标叫出窗口时用。
 	summonPosition func() string
@@ -354,6 +357,13 @@ func (t *trayService) settings() {
 	}
 }
 
+// desktop 菜单里的「桌面格子」。
+func (t *trayService) desktop() {
+	if t.onDesktop != nil {
+		t.onDesktop()
+	}
+}
+
 // toggleHotkeys 菜单里的「暂停全部热键」：在暂停 / 恢复之间切换。
 func (t *trayService) toggleHotkeys() {
 	if t.togglePause != nil {
@@ -377,7 +387,7 @@ func (t *trayService) exit() {
 	wailsruntime.Quit(ctx)
 }
 
-// buildTrayMenu 按当前状态拼出托盘菜单：显示主窗口 / 暂停全部热键（停着时打勾）/ 设置 / 分隔线 / 退出 GGDesk。
+// buildTrayMenu 按当前状态拼出托盘菜单：显示主窗口 / 暂停全部热键（停着时打勾）/ 桌面格子 / 设置 / 分隔线 / 退出 GGDesk。
 func (t *trayService) buildTrayMenu() uintptr {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
@@ -390,6 +400,9 @@ func (t *trayService) buildTrayMenu() uintptr {
 			pauseFlags |= mfChecked
 		}
 		procAppendMenuW.Call(menu, pauseFlags, trayCmdPause, uintptr(unsafe.Pointer(trayMenuPause)))
+	}
+	if t.onDesktop != nil {
+		procAppendMenuW.Call(menu, mfString, trayCmdDesktop, uintptr(unsafe.Pointer(trayMenuDesktop)))
 	}
 	if t.onSettings != nil {
 		procAppendMenuW.Call(menu, mfString, trayCmdSettings, uintptr(unsafe.Pointer(trayMenuSettings)))
@@ -425,6 +438,8 @@ func (t *trayService) runTrayCommand(hwnd, cmd uintptr) {
 		t.show(hwnd)
 	case trayCmdPause:
 		t.toggleHotkeys()
+	case trayCmdDesktop:
+		t.desktop()
 	case trayCmdSettings:
 		t.settings()
 	case trayCmdExit:
