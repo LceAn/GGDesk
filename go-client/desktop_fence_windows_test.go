@@ -59,11 +59,20 @@ func newFenceTestService(t *testing.T, view *fakeDesktopView) (*desktopFenceServ
 	settings := map[string]string{}
 	shown := []fenceLayerRequest{}
 	service := &desktopFenceService{
-		columns:     5,
-		openView:    func() (desktopIconView, error) { return view, nil },
-		showLayer:   func(request fenceLayerRequest) error { shown = append(shown, request); return nil },
-		startLayer:  func() {},
-		stopLayer:   func() { shown = append(shown, fenceLayerRequest{}) },
+		columns:  5,
+		openView: func() (desktopIconView, error) { return view, nil },
+		showLayer: func(request fenceLayerRequest) error {
+			shownMu.Lock()
+			shown = append(shown, request)
+			shownMu.Unlock()
+			return nil
+		},
+		startLayer: func() {},
+		stopLayer: func() {
+			shownMu.Lock()
+			shown = append(shown, fenceLayerRequest{})
+			shownMu.Unlock()
+		},
 		loadSetting: func(key string) string { return settings[key] },
 		saveSetting: func(key, value string) { settings[key] = value },
 		backupFile:  filepath.Join(t.TempDir(), desktopLayoutBackup),

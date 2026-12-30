@@ -284,6 +284,150 @@ export namespace main {
 	        this.columns = source["columns"];
 	    }
 	}
+	export class weatherDay {
+	    date: string;
+	    weekday: string;
+	    code: number;
+	    high: number;
+	    low: number;
+	    rain: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new weatherDay(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.weekday = source["weekday"];
+	        this.code = source["code"];
+	        this.high = source["high"];
+	        this.low = source["low"];
+	        this.rain = source["rain"];
+	    }
+	}
+	export class weatherNow {
+	    code: number;
+	    temperature: number;
+	    apparent: number;
+	    humidity: number;
+	    windSpeed: number;
+	    day: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new weatherNow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.temperature = source["temperature"];
+	        this.apparent = source["apparent"];
+	        this.humidity = source["humidity"];
+	        this.windSpeed = source["windSpeed"];
+	        this.day = source["day"];
+	    }
+	}
+	export class WeatherSnapshot {
+	    city: string;
+	    cityKey: string;
+	    current: weatherNow;
+	    today: weatherDay;
+	    tomorrow: weatherDay;
+	    updatedAt: string;
+	    updatedSec: number;
+	    timezone: string;
+	    stale: boolean;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WeatherSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.city = source["city"];
+	        this.cityKey = source["cityKey"];
+	        this.current = this.convertValues(source["current"], weatherNow);
+	        this.today = this.convertValues(source["today"], weatherDay);
+	        this.tomorrow = this.convertValues(source["tomorrow"], weatherDay);
+	        this.updatedAt = source["updatedAt"];
+	        this.updatedSec = source["updatedSec"];
+	        this.timezone = source["timezone"];
+	        this.stale = source["stale"];
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DesktopWidgetSettings {
+	    clock: boolean;
+	    calendar: boolean;
+	    weather: boolean;
+	    position: string;
+	    weatherAt: string;
+	    label: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopWidgetSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.clock = source["clock"];
+	        this.calendar = source["calendar"];
+	        this.weather = source["weather"];
+	        this.position = source["position"];
+	        this.weatherAt = source["weatherAt"];
+	        this.label = source["label"];
+	    }
+	}
+	export class FenceWidget {
+	    kind: string;
+	    title: string;
+	    x: number;
+	    y: number;
+	    w: number;
+	    h: number;
+	    col: number;
+	    row: number;
+	    cols: number;
+	    rows: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FenceWidget(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.w = source["w"];
+	        this.h = source["h"];
+	        this.col = source["col"];
+	        this.row = source["row"];
+	        this.cols = source["cols"];
+	        this.rows = source["rows"];
+	    }
+	}
 	export class DesktopIcon {
 	    index: number;
 	    name: string;
@@ -365,6 +509,9 @@ export namespace main {
 	    grid: FenceGrid;
 	    icons: DesktopIcon[];
 	    plan: FenceBox[];
+	    widgets: FenceWidget[];
+	    widgetSettings: DesktopWidgetSettings;
+	    widgetWeather?: WeatherSnapshot;
 	    error: string;
 	
 	    static createFrom(source: any = {}) {
@@ -387,6 +534,9 @@ export namespace main {
 	        this.grid = this.convertValues(source["grid"], FenceGrid);
 	        this.icons = this.convertValues(source["icons"], DesktopIcon);
 	        this.plan = this.convertValues(source["plan"], FenceBox);
+	        this.widgets = this.convertValues(source["widgets"], FenceWidget);
+	        this.widgetSettings = this.convertValues(source["widgetSettings"], DesktopWidgetSettings);
+	        this.widgetWeather = this.convertValues(source["widgetWeather"], WeatherSnapshot);
 	        this.error = source["error"];
 	    }
 	
@@ -411,6 +561,7 @@ export namespace main {
 	
 	
 	
+	
 	export class ExportReport {
 	    path: string;
 	    shortcuts: number;
@@ -429,6 +580,7 @@ export namespace main {
 	        this.cancelled = source["cancelled"];
 	    }
 	}
+	
 	
 	
 	export class FileHit {
@@ -824,6 +976,7 @@ export namespace main {
 	        this.autoCheck = source["autoCheck"];
 	    }
 	}
+	
 	export class WebSearch {
 	    id: number;
 	    name: string;
@@ -842,6 +995,29 @@ export namespace main {
 	        this.url = source["url"];
 	    }
 	}
+	export class weatherCity {
+	    name: string;
+	    admin?: string;
+	    country?: string;
+	    lat: number;
+	    lon: number;
+	    key: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new weatherCity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.admin = source["admin"];
+	        this.country = source["country"];
+	        this.lat = source["lat"];
+	        this.lon = source["lon"];
+	        this.key = source["key"];
+	    }
+	}
+	
 
 }
 

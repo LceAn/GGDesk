@@ -62,6 +62,8 @@ export function GetDataStats():Promise<main.DataStats>;
 
 export function GetDesktopFenceState():Promise<main.DesktopFenceState>;
 
+export function GetDesktopWidgetSettings():Promise<main.DesktopWidgetSettings>;
+
 export function GetHotCornerSettings():Promise<main.HotCornerSettings>;
 
 export function GetIconBase64(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
@@ -71,6 +73,8 @@ export function GetOverview():Promise<main.Overview>;
 export function GetSettingsBundle():Promise<main.SettingsBundle>;
 
 export function GetShortcutTarget(arg1:number):Promise<string>;
+
+export function GetSystemTheme():Promise<string>;
 
 export function GetTaskbarPinState(arg1:number):Promise<main.TaskbarPinState>;
 
@@ -132,6 +136,8 @@ export function PickShortcutFile():Promise<string>;
 
 export function PreviewOutputShortcuts(arg1:string):Promise<Array<main.OutputShortcut>>;
 
+export function RefreshWidgetWeather():Promise<main.WeatherSnapshot>;
+
 export function RemoveDuplicateShortcuts(arg1:Array<number>):Promise<number>;
 
 export function RenameCategory(arg1:string,arg2:string):Promise<void>;
@@ -154,6 +160,8 @@ export function RunCommand(arg1:string):Promise<void>;
 
 export function SaveAISettings(arg1:main.AISettings):Promise<main.AISettings>;
 
+export function SaveDesktopWidgetSettings(arg1:main.DesktopWidgetSettings):Promise<main.DesktopWidgetSettings>;
+
 export function SaveHotCornerSettings(arg1:main.HotCornerSettings):Promise<void>;
 
 export function SaveOutputPath(arg1:string):Promise<void>;
@@ -163,6 +171,8 @@ export function SaveSettingsBundle(arg1:main.SettingsBundle):Promise<void>;
 export function ScanPrograms(arg1:main.ScanOptions):Promise<Array<main.ScanResult>>;
 
 export function SearchFiles(arg1:string,arg2:number):Promise<main.FileSearchResult>;
+
+export function SearchWeatherCity(arg1:string):Promise<Array<main.weatherCity>>;
 
 export function SetAlwaysOnTop(arg1:boolean):Promise<void>;
 

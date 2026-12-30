@@ -105,6 +105,9 @@ var defaultSettings = map[string]string{
 	"desktop_fence_enabled": defaultFenceEnabled,
 	"desktop_fence_columns": defaultFenceColumns,
 	"desktop_fence_boxes":   defaultFenceBoxes,
+	// desktop_widgets* 是桌面小组件：开了哪几个、摆在哪一角、天气城市（JSON，由桌面格子服务自己读写）。
+	"desktop_widgets":          "",
+	"desktop_widgets_position": defaultWidgetPos,
 	// corner_* 是鼠标边角触发：开没开、在角上停多久算触发、四个角各自的动作。
 	"corner_enabled":  defaultCornerEnabled,
 	"corner_delay_ms": strconv.Itoa(defaultCornerDelayMs),
@@ -191,7 +194,7 @@ func (a *App) GetSettingsBundle() (SettingsBundle, error) {
 // isBackendOwnedSetting 报告一项设置是不是只由后端的功能自己读写：桌面格子（desktop_fence_*）、鼠标边角（corner_*）。
 // 它们由各自的功能在合适的时机写进配置；界面要改它们走各自的接口，不经过整个设置包。
 func isBackendOwnedSetting(key string) bool {
-	if strings.HasPrefix(key, "desktop_fence_") || strings.HasPrefix(key, "corner_") {
+	if strings.HasPrefix(key, "desktop_fence_") || strings.HasPrefix(key, "desktop_widgets") || strings.HasPrefix(key, "corner_") {
 		return true
 	}
 	return key == settingUpdateChecked

@@ -910,6 +910,91 @@ tr:hover td { background: var(--surface-blue); }
 .is-help .help-group dd { line-height: 1.28; }
 .is-help .help-group dt, .is-help .help-group dd { font-size: 11.5px; }
 
+/* ---------- v1.9.0：桌面页的「桌面小组件」 ---------- */
+/* 三张预览按桌面上真正画出来的样子画（同样的排版、同样的颜色），跟着系统深浅色走（.is-dark），不跟应用里的主题。 */
+.widgets-summary { flex: 0 0 auto; align-self: center; padding: 4px 10px; border: 1px solid var(--glass-edge); border-radius: var(--pill); background-color: var(--surface-soft); color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+.widgets-panel .panel-heading { margin-bottom: 14px; }
+.widgets-panel .wgt-previews { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.wgt-previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px 14px; margin-bottom: 16px; }
+/* 每张预览用容器单位定字号：100cqi 是整张卡片的宽；字号按桌面上画出来的比例折过来。 */
+.wgt-cell { display: grid; grid-template-rows: 1fr auto; gap: 6px; min-width: 0; container-type: inline-size; }
+.wgt-panel { position: relative; display: flex; flex-direction: column; overflow: hidden; min-height: 96px; padding: 4.2cqi 5.2cqi; border: 1px solid #788496; border-radius: 9px; background: #e8edf4; color: #202630; }
+/* 三张预览一样高：时钟矮，内容在中间偏上；万年历、天气按桌面上 4x3 / 3x3 格的样子排。 */
+.wgt-cell.is-clock .wgt-panel { align-items: center; justify-content: flex-start; padding-top: 4.6cqi; }
+.wgt-cell.is-off .wgt-panel { opacity: .42; }
+.wgt-cell.is-off .wgt-state { color: var(--text-faint); }
+.wgt-cell.is-absent .wgt-panel { align-items: center; justify-content: center; border-style: dashed; background: transparent; box-shadow: none; color: #58687a; }
+.wgt-previews.is-dark .wgt-panel { border-color: #60687a; background: #20232a; color: #eceef2; }
+.wgt-previews.is-dark .wgt-cell.is-absent .wgt-panel { background: transparent; color: #9aa2b2; }
+.wgt-absent { padding: 0 8cqi; font-size: 3.6cqi; line-height: 1.4; text-align: center; }
+.wgt-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 0 2px; color: var(--text-muted); font-size: 11.5px; }
+.wgt-caption > span:first-child { color: var(--text-strong); font-weight: 600; }
+.wgt-state { color: var(--text-faint); font-size: 11px; }
+
+/* 时钟 */
+.wgt-clock-time { font-size: 12.4cqi; font-weight: 700; letter-spacing: -.4cqi; line-height: 1; font-variant-numeric: tabular-nums; color: #202630; }
+.wgt-previews.is-dark .wgt-clock-time { color: #eceef2; }
+.wgt-clock-date { margin-top: 2.8cqi; color: inherit; font-size: 3.6cqi; font-weight: 600; }
+
+/* 万年历 */
+.wgt-cal-title { display: block; margin-bottom: 1.6cqi; font-size: 3.6cqi; font-weight: 600; }
+.wgt-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.6cqi 0; flex: 1 1 auto; }
+.wgt-cal-week { padding: 0.4cqi 0; color: #5c6678; font-size: 2.9cqi; text-align: center; }
+.wgt-previews.is-dark .wgt-cal-week { color: #9aa2b2; }
+.wgt-cal-day { display: grid; place-items: center; aspect-ratio: 1 / .78; font-size: 3.4cqi; text-align: center; font-variant-numeric: tabular-nums; }
+.wgt-cal-day.is-blank { visibility: hidden; }
+.wgt-cal-day.is-today { position: relative; color: #fff; font-weight: 700; }
+.wgt-cal-day.is-today::before { position: absolute; inset: 0; margin: auto; width: 3.1cqi; height: 3.1cqi; border-radius: 50%; background: #1a73e8; content: ""; z-index: 0; }
+.wgt-previews.is-dark .wgt-cal-day.is-today { color: #10141c; }
+.wgt-previews.is-dark .wgt-cal-day.is-today::before { background: #5c9cff; }
+.wgt-cal-day { position: relative; z-index: 0; }
+.wgt-cal-day.is-today::before { z-index: -1; }
+
+/* 天气 */
+.wgt-wx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 2cqi; font-size: 3.6cqi; font-weight: 600; }
+.wgt-wx-stale { color: #8a93a3; font-size: 3cqi; font-weight: 400; }
+.wgt-wx-mid { display: flex; align-items: flex-end; justify-content: space-between; gap: 2cqi; margin-top: 2.6cqi; flex: 1 1 auto; }
+.wgt-wx-temp { font-size: 13cqi; font-weight: 700; letter-spacing: -.4cqi; line-height: .9; font-variant-numeric: tabular-nums; }
+.wgt-wx-days { display: grid; gap: 0.8cqi; padding-bottom: 1cqi; font-size: 3.2cqi; text-align: right; }
+.wgt-wx-days .is-muted { color: #5c6678; }
+.wgt-previews.is-dark .wgt-wx-days .is-muted { color: #8b93a4; }
+.wgt-wx-foot { margin-top: 3cqi; color: #5c6678; font-size: 2.9cqi; white-space: nowrap; }
+.wgt-previews.is-dark .wgt-wx-foot { color: #9aa2b2; }
+.wgt-wx-empty { display: grid; flex: 1 1 auto; place-items: center; color: #5c6678; font-size: 3.4cqi; }
+.wgt-previews.is-dark .wgt-wx-empty { color: #8b93a4; }
+
+/* 控件区：开关在左，位置和天气城市在右 */
+.widgets-controls { display: grid; gap: 10px; }
+.widgets-toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 18px; }
+.widgets-toggles .setting-toggle span { color: var(--text); font-size: 13px; }
+.widgets-field { display: flex !important; flex-direction: row !important; align-items: center; gap: 10px; max-width: 280px; }
+.widgets-field select { max-width: 180px; margin-left: auto; }
+.widgets-weather-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.widgets-field-label { color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.widgets-city { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 10px; border: 1px solid var(--glass-edge); border-radius: var(--pill); background-color: var(--surface-soft); color: var(--text-strong); font-size: 12.5px; white-space: nowrap; }
+.widgets-city svg { width: 13px; height: 13px; color: var(--accent); }
+.widgets-weather-row input[type="search"] { flex: 0 1 200px; min-width: 120px; height: 32px; padding: 0 10px; font-size: 12px; }
+.widgets-weather-row .compact { min-height: 32px; }
+.widgets-city-results { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.widgets-city-note { color: var(--text-muted); font-size: 12px; }
+.widgets-city-note.is-error { color: var(--danger); }
+.widgets-city-option { display: inline-flex; align-items: baseline; gap: 6px; min-height: 28px; padding: 0 10px; border: 1px solid var(--glass-edge); border-radius: var(--pill); background-color: var(--surface-strong); background-image: var(--glass-body); color: var(--text-strong); cursor: pointer; font-size: 12px; }
+.widgets-city-option:hover { border-color: var(--accent); background-color: var(--accent-soft); }
+.widgets-city-option small { color: var(--text-muted); font-size: 11px; }
+.widgets-weather-status { margin: 0; }
+.widgets-weather-status.is-error { color: var(--danger); }
+
+/* 桌面缩略图（desktopMapMarkup）里的小组件：半透明玻璃块，和格子的实线区分开 */
+.desktop-map-widget { position: absolute; top: var(--y); left: var(--x); display: flex; align-items: center; justify-content: center; gap: 4px; width: var(--w); height: var(--h); min-width: 0; padding: 0 5px; overflow: hidden; border: 1.5px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text-strong); }
+.desktop-map-widget svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--accent-strong); }
+.desktop-map-widget span { overflow: hidden; color: var(--text-strong); font-size: 10px; font-weight: 600; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-map-widget.is-narrow { padding: 0 2px; }
+.desktop-map-widget.is-narrow svg { width: 10px; height: 10px; }
+
+@media (max-width: 980px) {
+  .widgets-toggles { grid-template-columns: 1fr; }
+}
+
 /* 窗口不够宽的时候 */
 @media (max-width: 980px) {
   .desktop-layout { grid-template-columns: 1fr; }

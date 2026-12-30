@@ -405,8 +405,12 @@ type DesktopFenceState struct {
 	Grid        FenceGrid      `json:"grid"`
 	Icons       []DesktopIcon  `json:"icons"`
 	// Plan 是还没整理过时「整理之后会是什么样」：按现在的列数排出来的格子（只是算出来给界面画预览，没挪任何图标）。
-	Plan  []FenceBox `json:"plan"`
-	Error string     `json:"error"`
+	Plan []FenceBox `json:"plan"`
+	// Widgets / WidgetSettings / WidgetWeather 是桌面小组件：现在各摆在哪几格、设置、天气数据。
+	Widgets        []FenceWidget         `json:"widgets"`
+	WidgetSettings DesktopWidgetSettings `json:"widgetSettings"`
+	WidgetWeather  *WeatherSnapshot      `json:"widgetWeather"`
+	Error          string                `json:"error"`
 }
 
 // countFenceStrays 数出有几个图标不在自己那个格子里：不在任何格子里，或者待在别的种类的格子里。

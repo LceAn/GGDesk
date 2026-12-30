@@ -217,6 +217,8 @@ func TestHarnessServe(t *testing.T) {
 	app.fence.progress = func(stage string, done, total int) {
 		events.emit(fenceProgressEvent, fenceProgress{Stage: stage, Done: done, Total: total})
 	}
+	// 联调台不经过 Wails 事件：取到天气时直接进事件队列（和正式版里 a.emitWeather 发的 widgets:weather 一样）。
+	app.fence.onWeather = func(snapshot WeatherSnapshot) { events.emit(weatherEvent, snapshot) }
 	app.fence.start()
 	defer app.fence.shutdown()
 	// 「查看桌面」在联调台里只是走个过场：真去按「显示桌面」会把用户正开着的窗口全收起来。

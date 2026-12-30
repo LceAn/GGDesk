@@ -15,6 +15,7 @@ GGDesk/
 │       ├── src/main.js             # 视图：启动页 + 桌面格子页（顶层）+ 设置中心 9 个页面
 │       ├── src/style.css           # 液态玻璃主题
 │       ├── src/calc.js             # 搜索框里的算式
+│       ├── src/widgets.js          # 桌面页的小组件面板（预览、开关、城市）
 │       ├── test/calc.test.mjs      # 算式模块的 node 测试
 │       ├── wailsjs/                # Wails 自动生成的绑定，勿手改
 │       └── dist/                   # Vite 产物，被 main.go 嵌进二进制
@@ -40,7 +41,7 @@ GGDesk/
 | | `app_hotkeys.go`、`hotkey_combo.go`、`hotkey_*.go` | 全局热键开关与录制、每条快捷方式自己的热键（一条线程统一注册） |
 | | `icon_windows.go`、`icon_render_windows.go`、`glyph_icons.go`、`icon_other.go` | 图标提取：exe 资源、`.lnk`、应用列表、系统命令逐级回退，按原尺寸取、多级缓存；系统位图 → PNG；找不到贴切图标的几条命令自己画 |
 | | `instance_*.go`、`autostart_*.go`、`tray_*.go` | 单实例互斥量与唤起、开机自启（HKCU Run）、托盘图标与菜单 |
-| | `window_state.go`、`window_bounds_*.go`、`window_theme.go`、`windows_theme_windows.go`、`focus_*.go` | 窗口几何记忆与多显示器边界、外观与系统深浅色、把键盘焦点交给 WebView2 |
+| | `window_state.go`、`window_bounds_*.go`、`window_theme*.go`、`windows_theme_windows.go`、`focus_*.go` | 窗口几何记忆与多显示器边界、外观与系统深浅色、把键盘焦点交给 WebView2 |
 | | `focus_running_windows.go`、`window_switch*.go` | 「已运行则切窗口」；`@` 列出 / 切换打开着的窗口 |
 | **搜索框直达** | `web_search.go`、`file_search.go`、`everything_windows.go`、`run_command*.go` | 关键字搜索的模板与校验；文件搜索的排序 + Everything 的 IPC 客户端（只读）；`>` 命令的长度限制与启动。算式在前端的 `calc.js` |
 | **系统命令** | `system_commands.go`、`system_commands_*.go` | 81 条命令的库、要确认的那几条、在 Windows 上的执行 |
@@ -48,6 +49,8 @@ GGDesk/
 | | `desktop_icons_windows.go` | 读写资源管理器的桌面图标（跨进程的列表视图消息：读名称和位置、挪位置并核对） |
 | | `desktop_fence_windows.go`、`desktop_fence_bindings.go` | 格子的服务（看现状、开关、整理、恢复、进度）和它的绑定 |
 | | `desktop_fence_layer_windows.go` | 格子的图层：挂进桌面壁纸层的一扇色键透明窗口 |
+| | `widgets.go`、`widgets_store.go` | 桌面小组件的通用部分：设置项、农历 / 万年历、天气（Open-Meteo）解析与城市搜索、缓存、版面（在空着的图标格子里找位置） |
+| | `widgets_windows.go`、`desktop_widget_layer_windows.go` | 小组件的服务接线（开关、城市、后台取天气）和在图层画布上的画法（时钟 / 万年历 / 天气三套排版，深浅两套颜色） |
 | | `hot_corners.go`、`hot_corners_windows.go`、`hot_corners_other.go` | 鼠标边角：设置、动作清单、「在角里停了多久」的判定；看鼠标、执行动作 |
 | **任务栏** | `taskbar_pin.go`、`taskbar_pin_windows.go`、`taskbar_pin_other.go` | 固定到任务栏 / 取消固定：目标判定、现状查询、走资源管理器自己的固定列表接口并核对 |
 | **更新** | `update.go`、`update_windows.go`、`update_other.go` | 检查 GitHub Releases、下载并校验 SHA-256、换掉自己并重启 |
@@ -63,11 +66,11 @@ GGDesk/
 | :--- | :--- |
 | 标题栏 | 品牌（回主页）+ 两个顶层入口「桌面格子」「设置」（在哪一页哪一枚亮着）；主页上居中放搜索框；深浅色、返回、最小化 / 最大化 / 关闭 |
 | 启动页（`quickView`） | 分类芯片 + 排序 + 图标网格；桌面格子的引导 / 提醒卡片；右键菜单；拖拽入库与排序；方向键 / `Ctrl+1..9` / `Esc` 的键盘流；搜索框直达结果（算式、网址、关键字、文件、窗口、命令、整理桌面） |
-| 桌面格子页（`desktopView`） | 顶层的独立页面，不套设置左栏：桌面缩略图（整理前画方案、整理后画现状）、统计、整理 / 归位 / 恢复、查看桌面、列数、开关、按格子列出的图标 |
+| 桌面格子页（`desktopView`） | 顶层的独立页面，不套设置左栏：桌面缩略图（整理前画方案、整理后画现状，小组件画成虚线块）、统计、整理 / 归位 / 恢复、查看桌面、列数、开关、按格子列出的图标、桌面小组件面板（`widgets.js`：预览、开关、位置、天气城市） |
 | 设置中心 | 左侧子导航 + 右侧内容，9 个页面：常规（启动与窗口、热键、外观、搜索）、快捷方式（全量管理表）、鼠标边角、扫描程序（输出目录折在页尾）、清理去重、扫描规则、AI 模型、数据管理、关于 |
 | 对话框与提示 | 统一的玻璃拟态对话框（Esc / 回车），区分成功与错误的提示条 |
 | 图标 | 懒加载 + 批量请求，取不到的记空串不重试 |
-| 事件 | `EventsOn` 订阅后端事件：扫描进度 / 结果、窗口显示、AI 分类进度、整理桌面的进度、更新、边角触发、导航 |
+| 事件 | `EventsOn` 订阅后端事件：扫描进度 / 结果、窗口显示、AI 分类进度、整理桌面的进度、小组件天气（`widgets:weather`）、更新、边角触发、导航 |
 
 ## 跨平台约定
 

@@ -122,6 +122,10 @@ export function GetDesktopFenceState() {
   return window['go']['main']['App']['GetDesktopFenceState']();
 }
 
+export function GetDesktopWidgetSettings() {
+  return window['go']['main']['App']['GetDesktopWidgetSettings']();
+}
+
 export function GetHotCornerSettings() {
   return window['go']['main']['App']['GetHotCornerSettings']();
 }
@@ -140,6 +144,10 @@ export function GetSettingsBundle() {
 
 export function GetShortcutTarget(arg1) {
   return window['go']['main']['App']['GetShortcutTarget'](arg1);
+}
+
+export function GetSystemTheme() {
+  return window['go']['main']['App']['GetSystemTheme']();
 }
 
 export function GetTaskbarPinState(arg1) {
@@ -262,6 +270,10 @@ export function PreviewOutputShortcuts(arg1) {
   return window['go']['main']['App']['PreviewOutputShortcuts'](arg1);
 }
 
+export function RefreshWidgetWeather() {
+  return window['go']['main']['App']['RefreshWidgetWeather']();
+}
+
 export function RemoveDuplicateShortcuts(arg1) {
   return window['go']['main']['App']['RemoveDuplicateShortcuts'](arg1);
 }
@@ -306,6 +318,10 @@ export function SaveAISettings(arg1) {
   return window['go']['main']['App']['SaveAISettings'](arg1);
 }
 
+export function SaveDesktopWidgetSettings(arg1) {
+  return window['go']['main']['App']['SaveDesktopWidgetSettings'](arg1);
+}
+
 export function SaveHotCornerSettings(arg1) {
   return window['go']['main']['App']['SaveHotCornerSettings'](arg1);
 }
@@ -324,6 +340,10 @@ export function ScanPrograms(arg1) {
 
 export function SearchFiles(arg1, arg2) {
   return window['go']['main']['App']['SearchFiles'](arg1, arg2);
+}
+
+export function SearchWeatherCity(arg1) {
+  return window['go']['main']['App']['SearchWeatherCity'](arg1);
 }
 
 export function SetAlwaysOnTop(arg1) {

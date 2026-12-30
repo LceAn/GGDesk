@@ -23,7 +23,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.8.0"
+const appVersion = "1.9.0"
 
 type App struct {
 	ctx    context.Context
@@ -50,6 +50,9 @@ type App struct {
 	// fence 是桌面格子：读、挪桌面的图标，把格子画在桌面上。
 	fence   *desktopFenceService
 	corners *hotCornerService
+
+	// systemTheme 是系统（Windows）此刻的深浅色："light" / "dark"；桌面图层按它配色。
+	systemTheme string
 
 	// justUpdated 为真表示这个进程是自动更新换好文件之后被重新启动的：启动完成后清掉旧程序，并告诉界面一声。
 	justUpdated bool
@@ -165,6 +168,7 @@ func (a *App) startup(ctx context.Context) {
 	if a.fence != nil {
 		a.fence.saveSetting = a.saveSettingValue
 		a.fence.progress = a.emitFenceProgress
+		a.fence.onWeather = a.emitWeather
 		a.fence.start()
 	}
 	if a.corners != nil {

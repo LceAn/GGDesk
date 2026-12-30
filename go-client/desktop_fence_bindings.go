@@ -72,3 +72,57 @@ func (a *App) emitFenceProgress(stage string, done, total int) {
 		wailsruntime.EventsEmit(a.ctx, fenceProgressEvent, fenceProgress{Stage: stage, Done: done, Total: total})
 	}
 }
+
+// GetDesktopWidgetSettings 读回桌面小组件的设置（时钟 / 万年历 / 天气、位置、城市）。
+func (a *App) GetDesktopWidgetSettings() DesktopWidgetSettings {
+	if a.fence == nil {
+		return defaultDesktopWidgetSettings()
+	}
+	return a.fence.widgetsSettings()
+}
+
+// SaveDesktopWidgetSettings 存下桌面小组件的设置；开着格子或小组件时马上重画。
+// 开着天气且数据旧了会顺手在后台取一次（不等着它），取完发 weatherEvent 给界面。
+func (a *App) SaveDesktopWidgetSettings(settings DesktopWidgetSettings) DesktopWidgetSettings {
+	if a.fence == nil {
+		return defaultDesktopWidgetSettings()
+	}
+	if err := a.fence.setWidgets(settings); err != nil {
+		return a.fence.widgetsSettings()
+	}
+	saved := a.fence.widgetsSettings()
+	go a.refreshWidgetWeatherQuietly()
+	return saved
+}
+
+// refreshWidgetWeatherQuietly 后台取天气：取到了把天气数据交给界面（refreshWeatherCommon 会发 weatherEvent）。
+func (a *App) refreshWidgetWeatherQuietly() {
+	if a.fence == nil {
+		return
+	}
+	settings := a.fence.widgetsSettings()
+	if !settings.Weather || !weatherCache.shouldRefresh(settings, a.fence.now()) {
+		return
+	}
+	_, _ = a.fence.refreshWeather()
+}
+
+// emitWeather 是取完天气时发给界面的通知；启动时由 App 接上。
+func (a *App) emitWeather(snapshot WeatherSnapshot) {
+	if a.ctx != nil {
+		wailsruntime.EventsEmit(a.ctx, weatherEvent, snapshot)
+	}
+}
+
+// SearchWeatherCity 按名字查城市（天气小组件的城市选择）：返回前几个候选。
+func (a *App) SearchWeatherCity(name string) ([]weatherCity, error) {
+	return searchWeatherCities(name, 6)
+}
+
+// RefreshWidgetWeather 立刻联网重取一次天气，返回到手的天气数据（失败时给出原因）。
+func (a *App) RefreshWidgetWeather() (*WeatherSnapshot, error) {
+	if a.fence == nil {
+		return nil, errFenceUnsupported
+	}
+	return a.fence.refreshWeather()
+}

@@ -19,6 +19,7 @@ func (a *App) applyWindowTheme() {
 // 系统是浅色而应用切到深色时，玻璃底否则会是一片发白的模糊。
 func (a *App) SetWindowTheme(mode string) {
 	setWindowTheme(a.ctx, mode)
+	a.onWindowThemeApplied()
 }
 
 func setWindowTheme(ctx context.Context, mode string) {

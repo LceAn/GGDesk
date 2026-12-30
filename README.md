@@ -19,6 +19,7 @@ The earlier Python / Qt implementation is kept in `legacy/` as a migration refer
 - **Search box direct actions** — the first result acts immediately on Enter: arithmetic, unit conversion, opening URLs, keyword search, file search, window switching, and running commands (see the table under [Usage](#usage)).
 - **System command library** — 81 built-in commands across power, common tools, administrative tools, Control Panel items, and Windows Settings pages. Destructive commands such as shutdown and restart ask for confirmation first.
 - **Desktop fences** — groups desktop icons into four titled fences (shortcuts, folders, files, system), drawn above the wallpaper and below the icons. The original positions are saved and can be restored in one click; the desktop page shows a full-width thumbnail, per-fence icon lists, column limits, and a visibility toggle.
+- **Desktop widgets** — a clock (time, weekday and date, lunar date), a perpetual calendar (Monday-first month, today marked with a dot, festivals under the date) and weather (now, today and tomorrow, feels-like, humidity, wind). They sit in free icon cells at the bottom-left or bottom-right, drawn on the same layer as the fences without moving any icon. Weather comes from Open-Meteo (no key), cached for 15 minutes; the desktop page has matching previews, toggles, corner, city search and a refresh button.
 - **Hot corners, taskbar, and updates** — resting the mouse in a screen corner triggers an action (summon GGDesk, show desktop, lock, and more), configured per corner. Pin or unpin shortcuts on the taskbar. The updater checks GitHub Releases after startup, verifies SHA-256 before installing, and restarts.
 - **Window, tray, and hotkeys** — frameless window with acrylic backdrop, system or manual light / dark theme, configurable global hotkey (default `Ctrl+Alt+G`), per-shortcut hotkeys, a tray menu that can pause all hotkeys, close-to-tray, hide on focus loss, Esc to dismiss, launch at login, start hidden, and several summon positions.
 - **Scanning and cleanup** — streaming scan of the Start Menu, Apps list, and custom folders with live progress and cancel; a rule engine (blocklist, ignored directories, size, programming runtimes, low-quality paths) with per-rule toggles; smart main-program candidate selection; smart categorization using local keywords or any OpenAI-compatible model; duplicate detection limited to multiple entries of the same program; broken-entry detection and cleanup.
@@ -163,9 +164,10 @@ GGDesk collects no data. Only two features reach outside the machine: opening UR
 
 ## Known Limitations
 
-- Desktop fences, hot corners, taskbar pinning, and auto-update are developed and verified on Windows 11 (26200); Windows 10 and multi-monitor setups have not been tested.
+- Desktop fences, desktop widgets, hot corners, taskbar pinning, and auto-update are developed and verified on Windows 11 (26200); Windows 10 and multi-monitor setups have not been tested.
 - Taskbar pinning uses the undocumented COM interface that Explorer itself uses (Edge and Chrome use it too). A Windows update may change it; when that happens GGDesk verifies the result, cleans up anything that was not pinned, and asks you to pin the item manually from the Start Menu.
 - Desktop fences only move icon positions; they do not create folders or change icons. They cannot arrange the desktop while "Auto arrange icons" is on. Fences cannot yet be dragged, resized, or grouped manually (see the roadmap).
+- Desktop widgets can only sit bottom-left or bottom-right and cannot be dragged; their size follows the icon grid. Weather needs a network connection; when it cannot be fetched the last data stays on screen marked "旧数据".
 - The "Lock computer" hot-corner action performs a real lock; configure it deliberately.
 - Auto-update only reads releases from this repository, following the convention above.
 

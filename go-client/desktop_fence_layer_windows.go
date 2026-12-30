@@ -116,11 +116,15 @@ type fencePaintStruct struct {
 	reserved  [32]byte
 }
 
-// fenceLayerRequest 是一次「画这些格子」的托付：boxes 为空表示把图层藏起来。
+// fenceLayerRequest 是一次「画这些格子」的托付：boxes 和 widgets 都为空表示把图层藏起来。
 type fenceLayerRequest struct {
-	boxes []FenceBox
-	dark  bool
-	scale float64
+	boxes   []FenceBox
+	widgets []FenceWidget
+	dark    bool
+	scale   float64
+	// weather 是天气小组件要画的内容（没开天气时为 nil）；now 是画这一帧的时刻（时钟、万年历都按它画）。
+	weather *WeatherSnapshot
+	now     time.Time
 }
 
 // fenceLayerService 管图层窗口和它所在的线程。公开方法可以在任意 goroutine 上调用。
@@ -142,6 +146,13 @@ type fenceLayerService struct {
 	fontPX  int
 	shown   bool
 	last    fenceLayerRequest
+	// fonts 是小组件用的几档字体（常规 / 粗体 / 细体，按像素大小分开缓存）。
+	fonts map[widgetFontKey]uintptr
+	// lastWidgetMinute 是上一次画上小组件的时刻：整分 / 跨天这类要换画面的点在 watchdog 里检查。
+	lastWidgetMinute time.Time
+	hasWidgets       bool
+	// shownAtomic 是 s.shown 的线程安全读法（别的 goroutine 的 refresh 要看图层是不是还显示着）。
+	shownAtomic bool
 	// onResize 在桌面大小变了的时候被调用（在图层线程上，实现里自己开 goroutine）。
 	onResize func()
 }
@@ -198,6 +209,7 @@ func (s *fenceLayerService) start() {
 				return
 			case fenceWmTimer:
 				s.watchdog()
+				s.tickWidgets()
 			}
 			procTranslateMessage.Call(uintptr(unsafe.Pointer(&message)))
 			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&message)))
@@ -222,6 +234,27 @@ func (s *fenceLayerService) isRunning() bool {
 	return s.started
 }
 
+// setShown 在图层线程上记下显示 / 藏起，让别的 goroutine 也能读到。
+func (s *fenceLayerService) setShown(shown bool) {
+	s.mu.Lock()
+	s.shownAtomic = shown
+	s.mu.Unlock()
+}
+
+// isShown 报告图层窗口此刻是不是显示在桌面上。
+func (s *fenceLayerService) isShown() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shownAtomic
+}
+
+// markStale 是图层线程上切换了深浅色的提示：下一次刷新就当内容变了，照新颜色重画一遍。
+func (s *fenceLayerService) markStale() {
+	s.mu.Lock()
+	s.shownAtomic = false
+	s.mu.Unlock()
+}
+
 // show 让图层线程画出一组格子（boxes 为空是藏起来），等它画完才返回。
 func (s *fenceLayerService) show(request fenceLayerRequest) error {
 	s.mu.Lock()
@@ -241,7 +274,10 @@ func (s *fenceLayerService) show(request fenceLayerRequest) error {
 		s.mu.Unlock()
 		return errFenceLayerNotRunning
 	}
-	s.pending = fenceLayerRequest{boxes: append([]FenceBox(nil), request.boxes...), dark: request.dark, scale: request.scale}
+	s.pending = fenceLayerRequest{
+		boxes: append([]FenceBox(nil), request.boxes...), widgets: append([]FenceWidget(nil), request.widgets...),
+		dark: request.dark, scale: request.scale, weather: request.weather, now: request.now,
+	}
 	s.hasReq = true
 	reply := make(chan error, 1)
 	s.reply = reply
@@ -266,11 +302,13 @@ func (s *fenceLayerService) runRequest() error {
 	if !has {
 		return nil
 	}
-	if len(request.boxes) == 0 {
+	if len(request.boxes) == 0 && len(request.widgets) == 0 {
 		if s.window != 0 {
 			procShowWindow.Call(s.window, fenceSwHide)
 		}
 		s.shown = false
+		s.setShown(false)
+		s.hasWidgets = false
 		return nil
 	}
 	if err := s.attach(); err != nil {
@@ -282,6 +320,7 @@ func (s *fenceLayerService) runRequest() error {
 	if !s.shown {
 		procShowWindow.Call(s.window, fenceSwShowNA)
 		s.shown = true
+		s.setShown(true)
 	}
 	s.last = request
 	return nil
@@ -309,6 +348,13 @@ func (s *fenceLayerService) paint(request fenceLayerRequest) error {
 	if err := s.canvas.render(request.boxes, request.dark, s.font, request.scale); err != nil {
 		return err
 	}
+	if len(request.widgets) > 0 {
+		if err := s.canvas.renderWidgets(request, s.widgetFontSet(request)); err != nil {
+			return err
+		}
+	}
+	s.hasWidgets = len(request.widgets) > 0
+	s.lastWidgetMinute = request.now
 	fencePaintHook = s.canvas
 	procInvalidateRect.Call(s.window, 0, 1)
 	return nil
@@ -390,16 +436,21 @@ func (s *fenceLayerService) watchdog() {
 	if !isWindowAlive(s.window) || !isWindowAlive(s.host) || !isWindowAlive(s.defView) {
 		// 资源管理器重启过：桌面窗口换了新的，图层跟着原来那扇一起没了。重新挂一遍，照上次的样子画回来。
 		s.window, s.host, s.defView, s.shown = 0, 0, 0, false
+		s.setShown(false)
 		s.canvas.close()
 		s.canvas = nil
 		s.mu.Lock()
 		last := s.last
 		s.mu.Unlock()
-		if len(last.boxes) > 0 {
+		if len(last.boxes) > 0 || len(last.widgets) > 0 {
+			if len(last.widgets) > 0 && last.now.IsZero() {
+				last.now = time.Now()
+			}
 			_ = s.paint(last)
 			if s.window != 0 {
 				procShowWindow.Call(s.window, fenceSwShowNA)
 				s.shown = true
+				s.setShown(true)
 			}
 		}
 		return
@@ -411,6 +462,37 @@ func (s *fenceLayerService) watchdog() {
 	}
 }
 
+// tickWidgets 在图层线程上定时看一眼：画着时钟（或万年历 / 天气）时，跨了一分钟就重画一遍，
+// 跨了日期也重画（万年历的「今天」、天气的「今天 / 明天」要换）。工具栏的日期时间本身也不用用户点什么。
+func (s *fenceLayerService) tickWidgets() {
+	if !s.hasWidgets || s.window == 0 || !s.shown {
+		return
+	}
+	now := time.Now()
+	last := s.lastWidgetMinute
+	if last.IsZero() {
+		s.lastWidgetMinute = now
+		return
+	}
+	sameMinute := last.Year() == now.Year() && last.Month() == now.Month() && last.Day() == now.Day() && last.Hour() == now.Hour() && last.Minute() == now.Minute()
+	if sameMinute {
+		return
+	}
+	s.mu.Lock()
+	request := s.last
+	s.mu.Unlock()
+	if len(request.widgets) == 0 {
+		return
+	}
+	request.now = now
+	if err := s.paint(request); err != nil {
+		return
+	}
+	s.shown = true
+	s.setShown(true)
+	procShowWindow.Call(s.window, fenceSwShowNA)
+}
+
 func (s *fenceLayerService) teardown() {
 	fencePaintHook = nil
 	if s.window != 0 {
@@ -418,6 +500,7 @@ func (s *fenceLayerService) teardown() {
 		procDestroyWindow.Call(s.window)
 	}
 	s.window, s.host, s.defView, s.shown = 0, 0, 0, false
+	s.setShown(false)
 	if s.canvas != nil {
 		s.canvas.close()
 		s.canvas = nil
@@ -425,6 +508,12 @@ func (s *fenceLayerService) teardown() {
 	if s.font != 0 {
 		procDeleteObject.Call(s.font)
 		s.font = 0
+	}
+	for key, font := range s.fonts {
+		if font != 0 {
+			procDeleteObject.Call(font)
+		}
+		delete(s.fonts, key)
 	}
 }
 

@@ -68,11 +68,17 @@ import {
   MonitorDown,
   Tags,
   HelpCircle,
+  // v1.9.0：桌面小组件（时钟 / 万年历 / 天气）。
+  Clock,
+  CalendarDays,
+  CloudSun,
+  MapPin,
   createIcons,
 } from "lucide";
 import { ClipboardSetText, EventsOn, OnFileDrop, WindowHide, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
 import { BRAND_MARK } from "./brand.js";
 import { convertUnits, evaluateExpression, fillSearchTemplate, looksLikeWebURL, searchQuery, SEARCH_ENGINES, searchEngineName, searchURL, webAddress, withThousands } from "./calc.js";
+import { bindWidgets, handleWidgetWeather, loadSystemTheme, pickWidgetCity, refreshWidgetWeatherAction, saveWidgetSettings, searchWidgetCityAction, syncSystemTheme, tickWidgetClocks, widgetsMapMarkup, widgetsPanel } from "./widgets.js";
 import {
   AIClassify,
   AddScanResults,
@@ -141,6 +147,10 @@ import {
   RestoreBackup,
   RestoreDesktopIconLayout,
   SaveAISettings,
+  SaveDesktopWidgetSettings,
+  SearchWeatherCity,
+  RefreshWidgetWeather,
+  GetSystemTheme,
   SaveHotCornerSettings,
   SaveOutputPath,
   SaveSettingsBundle,
@@ -237,10 +247,17 @@ const ACTION_ICONS = {
   MonitorDown,
   Tags,
   HelpCircle,
+  Clock,
+  CalendarDays,
+  CloudSun,
+  MapPin,
 };
 
 // 顶层的三个入口：主页（启动器）、桌面（桌面格子，v1.8.0 从设置里搬出来）、设置。
 const DESKTOP_VIEW = "desktop";
+
+// 桌面小组件（v1.9.0）在 ./widgets.js 里：把这一边要用的东西交给它（模块之间不能互相 import 同一份状态，这里只交函数）。
+bindWidgets({ get state() { return state; }, esc: (value) => esc(value), render, showToast, readableError, loadFenceState, loadSystemTheme, DESKTOP_VIEW, SaveDesktopWidgetSettings, RefreshWidgetWeather, SearchWeatherCity, GetSystemTheme });
 
 // 设置里的各页。桌面格子和鼠标边角原来是挤在同一页的（「桌面与鼠标」），现在桌面格子升成顶层页面，
 // 鼠标边角自己一页；原来那页「快捷页」拆成「常规」（程序自己的行为、外观、热键）和「快捷方式」（管理表）；
@@ -284,6 +301,14 @@ const state = {
   // 桌面格子的现状（后端 GetDesktopFenceState），和整理 / 恢复过程中的进度。
   fence: null,
   fenceBusy: null,
+  // 桌面小组件：城市搜索的候选、搜索 / 取天气中、报错，和预览里时钟上一次画出的字。
+  widgetCityResults: [],
+  widgetCityQuery: "",
+  widgetCityBusy: false,
+  widgetCityError: "",
+  weatherBusy: false,
+  weatherError: "",
+  widgetClockKey: "",
   // 桌面格子：读没读过桌面（主页上的卡片要靠它）、上次读的时刻、展开着的格子。fenceBannerHidden 是这次运行里临时藏掉主页上的卡片。
   fenceLoaded: false,
   fenceLoadedAt: 0,
@@ -302,6 +327,8 @@ const state = {
   iconSize: 48,
   theme: "light",
   themeSetting: "light",
+  // 系统（Windows）的浅色 / 深色：桌面图层按它配色，桌面页的小组件预览也照它画。
+  systemTheme: "light",
   hideOnBlur: false,
   closeAction: "exit",
   minimizeAction: "taskbar",
@@ -423,6 +450,8 @@ function resolveTheme(setting) {
 function applyTheme(resolved) {
   state.theme = resolved;
   document.documentElement.dataset.theme = resolved;
+  // 桌面图层跟着系统（应用里的浅色 / 深色）画：小组件预览要用系统那一边的颜色。只在颜色对不上时问一次。
+  if (resolved !== state.systemTheme) syncSystemTheme();
   // 玻璃窗体的底色由系统绘制，得单独通知它跟着应用内的外观走；
   // 页面刚加载、后端还没就绪时这次调用会落空，启动时后端会按保存的设置自己补上。
   try {
@@ -444,6 +473,8 @@ function restoreEarlyPreferences() {
     state.themeSetting = "light";
   }
   applyTheme(resolveTheme(state.themeSetting));
+  state.systemTheme = resolveTheme(state.themeSetting);
+  syncSystemTheme();
   try {
     const size = Number(localStorage.getItem(earlyIconSizeKey));
     if (Number.isFinite(size)) state.iconSize = Math.max(36, Math.min(64, size));
@@ -629,6 +660,13 @@ function renderShell() {
     }, true);
     // 挂在 document 上：焦点落在 body 上（没有任何可聚焦元素）时，打字也要能触发输入即搜。
     document.addEventListener("keydown", handleKeyDown);
+    // 小组件的城市搜索框里按回车 = 点「找城市」。
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target?.id === "widgetCityInput") {
+        event.preventDefault();
+        searchWidgetCityAction().catch((error) => showToast(readableError(error), "error"));
+      }
+    });
     app.addEventListener("error", handleImageError, true);
     app.addEventListener("scroll", closeShortcutMenu, true);
     // 带 title 的元素改用玻璃提示层（见 armGlassTip）；提示层挂在 body 上，不随 #app 重绘被冲掉。
@@ -651,6 +689,8 @@ function renderShell() {
       EventsOn("ai:classify-progress", handleAIClassifyProgress);
       // 整理 / 恢复桌面图标时后端推来的进度。
       EventsOn("fence:progress", handleFenceProgress);
+      // 小组件的天气取到了（或者没取到、手里是一份旧数据）：更新桌面页上的天气预览。
+      EventsOn("widgets:weather", handleWidgetWeather);
       // 后台自动检查发现了新版本：提示一声，给个去更新的按钮；不会自己下载。
       EventsOn("update:found", (info) => {
         if (!info || !info.hasUpdate) return;
@@ -692,6 +732,8 @@ function renderShell() {
     app.addEventListener("dragleave", handleDragLeave);
     app.addEventListener("drop", handleDrop);
     app.addEventListener("dragend", handleDragEnd);
+    // 小组件预览里的时钟：每 10 秒拨到当下（只改两行字）。
+    if (typeof setInterval === "function") setInterval(tickWidgetClocks, 10000);
     renderShell.bound = true;
   }
   render();
@@ -2154,6 +2196,7 @@ function desktopView() {
       </section>
     </div>
     ${fenceGroupsMarkup(fence, laidOut)}
+    ${widgetsPanel(fence, ready)}
     <p class="field-hint desktop-footnote">整理会挪动桌面上的图标，整理前的位置先记下来，随时可以恢复；之后在格子里再整理（归位新图标、换了列数重排）不会动那份备份。鼠标甩到屏幕角上也能触发动作，在<a href="#" data-settings-view="corners">设置 → 鼠标边角</a>里配。</p>
   `;
 }
@@ -2197,6 +2240,7 @@ function desktopMapMarkup(fence) {
   return `
     <div class="desktop-map${fence.hasLayout ? "" : " is-plan"}" style="--map-ratio:${width} / ${height};--cw:${pct(Number(grid.spacingX) || 76, width)}%;--ch:${pct(Number(grid.spacingY) || 84, height)}%">
       <div class="desktop-map-screen">
+        ${widgetsMapMarkup(fence.widgets, { width, height })}
         ${boxes.map((box) => {
           // 只有一两列宽的格子放不下「名字 + 数量」，只写名字（数量在悬停提示里）。
           const narrow = Number(box.w) <= (Number(grid.spacingX) || 76) * 3;
@@ -3118,6 +3162,17 @@ async function handleClick(event) {
     return;
   }
 
+  // 桌面小组件的城市候选：点哪一条就用哪个城市。
+  const cityOption = event.target.closest?.("#widgetCityResults .widgets-city-option");
+  if (cityOption) {
+    try {
+      await pickWidgetCity(cityOption.dataset.cityKey, cityOption.dataset.cityLabel || "");
+    } catch (error) {
+      showToast(readableError(error), "error");
+    }
+    return;
+  }
+
   const id = event.target.closest("[id]")?.id || event.target.id;
   try {
     if (id === "toggleTheme") {
@@ -3190,6 +3245,8 @@ async function handleClick(event) {
       if (state.view === DESKTOP_VIEW) render();
       else syncFenceBanner();
     }
+    else if (id === "widgetCitySearch") await searchWidgetCityAction();
+    else if (id === "widgetWeatherRefresh") await refreshWidgetWeatherAction();
     else if (id === "backupData") await backupData();
     else if (id === "exportData") await exportData();
     else if (id === "importData") await importData();
@@ -3260,7 +3317,7 @@ async function setView(view) {
       state.broken = null;
       await Promise.all([loadOverview(), loadSettings(), loadBackups()]);
     } else if (state.view === DESKTOP_VIEW) {
-      await loadFenceState();
+      await Promise.all([loadFenceState(), loadSystemTheme()]);
     } else if (state.view === "about") {
       await loadUpdateState();
     }
@@ -3420,6 +3477,12 @@ async function handleChange(event) {
     } catch (error) {
       showToast(readableError(error), "error");
     }
+  } else if (target.dataset.widgetToggle !== undefined) {
+    const kind = target.dataset.widgetToggle;
+    // 打开天气时顺手立刻取一次（写着「取天气中…」，取到了推 widgets:weather 事件）。
+    await saveWidgetSettings({ [kind]: target.checked }, { waitWeather: kind === "weather" && target.checked });
+  } else if (target.id === "settingWidgetPosition") {
+    await saveWidgetSettings({ position: target.value === "bottom-right" ? "bottom-right" : "bottom-left" });
   }
 }
 
