@@ -10,7 +10,7 @@ import (
 
 // newShortcutFixture 建一个只含 shortcuts 表的内存外临时库，
 // 供维护类操作（软删除、排序、失效检测）做真实读写。
-func newShortcutFixture(t *testing.T) *App {
+func newShortcutFixture(t testing.TB) *App {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fixture.db"))
 	if err != nil {

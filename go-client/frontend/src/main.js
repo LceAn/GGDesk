@@ -77,6 +77,7 @@ import {
 } from "lucide";
 import { ClipboardSetText, EventsOn, OnFileDrop, WindowHide, WindowMinimise, WindowToggleMaximise, Quit } from "../wailsjs/runtime/runtime";
 import { BRAND_MARK } from "./brand.js";
+import { launcherSections, smartHint, validSort } from "./sections.js";
 import { convertUnits, evaluateExpression, fillSearchTemplate, looksLikeWebURL, searchQuery, SEARCH_ENGINES, searchEngineName, searchURL, webAddress, withThousands } from "./calc.js";
 import { bindWidgets, handleWidgetWeather, loadSystemTheme, pickWidgetCity, refreshWidgetWeatherAction, saveWidgetSettings, searchWidgetCityAction, syncSystemTheme, tickWidgetClocks, widgetsMapMarkup, widgetsPanel } from "./widgets.js";
 import {
@@ -818,7 +819,7 @@ async function loadCategories() {
 async function loadSettings() {
   state.settings = await GetSettingsBundle();
   const savedSort = state.settings?.settings?.launcher_sort_by;
-  if (["name", "count", "added", "custom"].includes(savedSort)) {
+  if (validSort(savedSort)) {
     state.sortBy = savedSort;
   }
   state.themeSetting = ["light", "dark", "system"].includes(state.settings?.settings?.theme)
@@ -886,7 +887,7 @@ async function loadShortcuts({ preserveLayout = false, anchorId = 0, quiet = fal
       files = await fallbackFileTiles(query);
       if (request !== state.shortcutRequest) return;
     }
-    const arranged = arrangeSections(withQuickActions(rows || [], mode, files));
+    const arranged = launcherSections(withQuickActions(rows || [], mode, files), state);
     state.shortcuts = arranged.items;
     state.sections = arranged.sections;
     // 默认不选中任何一项：没有搜索词时高亮第一格会让人以为它被选中了。
@@ -1013,10 +1014,11 @@ function quickView() {
             </div>
           </div>
           <div class="launcher-actions">
-            <label class="launcher-sort-control" title="排序方式">
+            <label class="launcher-sort-control" title="常用优先会结合启动次数与上次启动时间，热度按累计次数排序">
               <i data-lucide="arrow-down-up"></i>
               <select id="sortBy" class="launcher-sort" aria-label="快捷方式排序">
                 <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
+                <option value="smart" ${state.sortBy === "smart" ? "selected" : ""}>常用优先</option>
                 <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
                 <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
                 <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
@@ -1081,6 +1083,7 @@ function shortcutRow(item, index) {
     : item.name
       + (command ? `\n${command.hint || ""}` : shortcutTarget(item) ? `\n${shortcutTarget(item)}` : "")
       + (item.aliases ? `\n别名：${item.aliases}` : "")
+      + (state.sortBy === "smart" ? `\n${smartHint(item)}` : "")
       + (item.hotkey ? `\n热键：${item.hotkey}` : "");
   return `
     ${divider}<article class="launcher-result ${index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(tooltip)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0" draggable="${item.quick ? "false" : "true"}">
@@ -1383,29 +1386,6 @@ function shortcutResultsMarkup() {
   return banner + counting + (parts.join("") || noResults());
 }
 
-// arrangeSections 把列表排成「最近使用 / 已固定 / 其他」三段。
-// 重排的是数组本身，这样 data-index、键盘导航和启动取到的都是同一个元素。
-function arrangeSections(items) {
-  const filtering = Boolean(state.query) || state.selectedCategory !== "全部";
-  if (filtering || items.length < 2) {
-    return { items, sections: items.length ? [{ label: "全部", count: items.length }] : [] };
-  }
-  const pinned = items.filter((item) => item.pinned);
-  const pinnedIds = new Set(pinned.map((item) => String(item.id)));
-  const recent = items
-    .filter((item) => !pinnedIds.has(String(item.id)) && item.lastRunAt)
-    .sort((a, b) => String(b.lastRunAt).localeCompare(String(a.lastRunAt)))
-    .slice(0, 8);
-  const recentIds = new Set(recent.map((item) => String(item.id)));
-  const rest = items.filter((item) => !pinnedIds.has(String(item.id)) && !recentIds.has(String(item.id)));
-
-  const sections = [];
-  if (recent.length) sections.push({ label: "最近使用", count: recent.length });
-  if (pinned.length) sections.push({ label: "已固定", count: pinned.length });
-  if (rest.length) sections.push({ label: "其他", count: rest.length });
-  return { items: [...recent, ...pinned, ...rest], sections };
-}
-
 function loadingRows() {
   return Array.from({ length: 12 }, (_, index) => `<div class="loading-row" style="--delay:${index * 60}ms"><span></span></div>`).join("");
 }
@@ -1496,13 +1476,15 @@ function generalSettingsView() {
               <input id="settingHideLabels" type="checkbox" ${state.hideLabels ? "checked" : ""}> <span>只显示图标，不显示名称</span>
             </label>
             <label>默认排序
-              <select id="settingSort">
+              <select id="settingSort" aria-describedby="sortHelp">
                 <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
+                <option value="smart" ${state.sortBy === "smart" ? "selected" : ""}>常用优先</option>
                 <option value="count" ${state.sortBy === "count" ? "selected" : ""}>热度</option>
                 <option value="added" ${state.sortBy === "added" ? "selected" : ""}>添加时间</option>
                 <option value="custom" ${state.sortBy === "custom" ? "selected" : ""}>手动排序</option>
               </select>
             </label>
+            <small id="sortHelp" class="sort-help">常用优先结合本机启动次数和上次启动时间。越久没用，影响越小。搜索时优先匹配名称和别名。</small>
           </div>
         </section>
         <section class="panel">
@@ -3344,9 +3326,20 @@ async function loadBackups() {
 async function handleChange(event) {
   const target = event.target;
   if (target.id === "sortBy" || target.id === "settingSort") {
-    state.sortBy = target.value;
+    const next = target.value;
+    if (!validSort(next) || next === state.sortBy) return;
+    target.disabled = true;
+    try {
+      await persistSetting("launcher_sort_by", next);
+      state.sortBy = next;
+    } catch (error) {
+      target.value = state.sortBy;
+      showToast(`排序未保存，${readableError(error)}`, "error");
+      return;
+    } finally {
+      target.disabled = false;
+    }
     state.activeIndex = 0;
-    await persistSetting("launcher_sort_by", target.value);
     await loadShortcuts();
     render();
   } else if (target.id === "settingHotkey") {
@@ -5959,9 +5952,9 @@ async function resetData() {
 
 async function persistSetting(key, value) {
   const bundle = state.settings || await GetSettingsBundle();
-  bundle.settings[key] = value;
-  await SaveSettingsBundle(bundle);
-  state.settings = bundle;
+  const next = { ...bundle, settings: { ...bundle.settings, [key]: value } };
+  await SaveSettingsBundle(next);
+  state.settings = next;
   rememberEarlyPreferences();
 }
 

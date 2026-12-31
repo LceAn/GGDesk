@@ -60,12 +60,15 @@ func shortcutMatchRank(s Shortcut, folded string) int {
 	if rank := buildNameIndex(s.Name).matchRank(folded); rank > 0 {
 		return rank
 	}
-	aliases := strings.TrimSpace(s.Aliases)
-	if aliases == "" {
-		return 0
+	// 每个别名各自匹配，避免把两个无关的别名连成一个词。
+	best := 0
+	for _, alias := range splitAliasWords(s.Aliases) {
+		if rank := buildNameIndex(alias).matchRank(folded); rank > 0 && (best == 0 || rank < best) {
+			best = rank
+		}
 	}
-	if rank := buildNameIndex(aliases).matchRank(folded); rank > 0 {
-		return rank + aliasRankPenalty
+	if best > 0 {
+		return best + aliasRankPenalty
 	}
 	return 0
 }

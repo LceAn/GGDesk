@@ -1011,3 +1011,5 @@ tr:hover td { background: var(--surface-blue); }
   .launcher-result.is-action { grid-column: span 2; }
   .page-header-actions { margin-top: 10px; }
 }
+
+.sort-help { display: block; color: var(--text-muted); font-size: 12px; line-height: 1.6; }

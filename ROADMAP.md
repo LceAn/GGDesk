@@ -1,6 +1,6 @@
 # 未来更新计划（Roadmap）
 
-> 最近更新：2026-12-26（v1.8.0）。功能现状见 [README/Roadmap.md](README/Roadmap.md)，每一版做了什么见 [README/UpdateLog.md](README/UpdateLog.md)。
+> 最近更新：2026-12-31（v1.8.0）。功能现状见 [README/Roadmap.md](README/Roadmap.md)，每一版做了什么见 [README/UpdateLog.md](README/UpdateLog.md)。
 
 ## 短期
 
@@ -11,7 +11,7 @@
 ## 中期
 
 - 自定义图标、来源角标（Steam / 应用列表 / 本地）。
-- 按使用频率自动学习排序。
+- [x] 启动页和设置支持「常用优先」，结合本机启动次数和最近使用时间，优先匹配名称与别名（2026-12-31）
 - 扫描规则的导入导出，便于多机同步分类偏好。
 - 安装包与代码签名。
 

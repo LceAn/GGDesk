@@ -1,7 +1,6 @@
 package main
 
 import (
-	"sort"
 	"strings"
 	"sync"
 	"unicode"
@@ -175,15 +174,4 @@ func isSubsequence(query, target string) bool {
 		}
 	}
 	return at == len(query)
-}
-
-// rankedShortcut 是一条连写 / 拼音命中的结果及其命中程度。
-type rankedShortcut struct {
-	rank     int
-	shortcut Shortcut
-}
-
-// sortRanked 按命中程度稳定排序，同级别保持原有的排序方式。
-func sortRanked(items []rankedShortcut) {
-	sort.SliceStable(items, func(i, j int) bool { return items[i].rank < items[j].rank })
 }

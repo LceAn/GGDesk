@@ -26,10 +26,11 @@ const defaultCategory = "默认"
 const appVersion = "1.9.0"
 
 type App struct {
-	ctx    context.Context
-	db     *sql.DB
-	dbPath string
-	mu     sync.Mutex
+	ctx        context.Context
+	db         *sql.DB
+	dbPath     string
+	candidates candidateCache
+	mu         sync.Mutex
 
 	// scanCancelled 由前端「停止扫描」置位，扫描循环在每个目录/文件处检查。
 	scanCancelled atomic.Bool
@@ -494,7 +495,11 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 		where = append(where, "category = ?")
 		args = append(args, category)
 	}
-	if query != "" {
+	folded := foldSearchQuery(query)
+	smart := filter.SortBy == "smart"
+	// 拼音需要检查本分类的所有候选。一次读取同一快照，避免 LIKE 之后再查整张表。
+	inMemory := folded != "" || smart
+	if !inMemory && query != "" {
 		// 用户输入里的 % _ 是 LIKE 通配符，必须转义，否则搜 "100%" 会变成前缀匹配。
 		like := "%" + escapeLike(strings.ToLower(query)) + "%"
 		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(COALESCE(exe_path, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(category, '')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(aliases, '')) LIKE ? ESCAPE '\')`)
@@ -502,19 +507,14 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	}
 
 	sqlText := shortcutSelect + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderBy
-	shortcuts, err := a.queryShortcuts(sqlText, args...)
+	if !inMemory {
+		return a.queryShortcuts(sqlText, args...)
+	}
+	shortcuts, err := a.candidates.list(a.currentDB(), category, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
-	// LIKE 只认名称 / 路径 / 分类 / 别名本身的字面；再按拼音、首字母、去空格的连写补一轮，排在直接匹配的后面。
-	if folded := foldSearchQuery(query); folded != "" {
-		extra, err := a.fuzzyShortcuts(folded, category, orderBy, shortcuts)
-		if err != nil {
-			return nil, err
-		}
-		shortcuts = append(shortcuts, extra...)
-	}
-	return shortcuts, nil
+	return filterAndRank(shortcuts, strings.ToLower(query), folded, smart, time.Now()), nil
 }
 
 // shortcutOrderBy 按用户选择的排序方式生成 ORDER BY；置顶项永远排在最前。
@@ -528,50 +528,22 @@ func shortcutOrderBy(sortBy string) string {
 	case "custom":
 		orderBy = "sort_order ASC, LOWER(name) ASC"
 	}
-	return "COALESCE(is_pinned, 0) DESC, " + orderBy
-}
-
-// fuzzyShortcuts 找出 LIKE 匹配不到、但按拼音 / 首字母 / 连写能命中的结果，
-// 按命中程度从准到模糊排列（同级保持原排序），direct 是已经直接命中的结果。
-func (a *App) fuzzyShortcuts(folded, category, orderBy string, direct []Shortcut) ([]Shortcut, error) {
-	seen := make(map[int64]bool, len(direct))
-	for _, s := range direct {
-		seen[s.ID] = true
-	}
-	where := "deleted_at IS NULL"
-	args := []any{}
-	if category != "" && category != "全部" {
-		where += " AND category = ?"
-		args = append(args, category)
-	}
-	candidates, err := a.queryShortcuts(shortcutSelect+" WHERE "+where+" ORDER BY "+orderBy, args...)
-	if err != nil {
-		return nil, err
-	}
-	ranked := []rankedShortcut{}
-	for _, s := range candidates {
-		if seen[s.ID] {
-			continue
-		}
-		if rank := shortcutMatchRank(s, folded); rank > 0 {
-			ranked = append(ranked, rankedShortcut{rank: rank, shortcut: s})
-		}
-	}
-	sortRanked(ranked)
-	result := make([]Shortcut, 0, len(ranked))
-	for _, item := range ranked {
-		result = append(result, item.shortcut)
-	}
-	return result, nil
+	return "COALESCE(is_pinned, 0) DESC, " + orderBy + ", id ASC"
 }
 
 func (a *App) queryShortcuts(sqlText string, args ...any) ([]Shortcut, error) {
-	rows, err := a.db.Query(sqlText, args...)
+	db := a.currentDB()
+	if db == nil {
+		return nil, sql.ErrConnDone
+	}
+	return scanShortcuts(db.Query(sqlText, args...))
+}
+
+func scanShortcuts(rows *sql.Rows, err error) ([]Shortcut, error) {
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	shortcuts := []Shortcut{}
 	for rows.Next() {
 		var s Shortcut

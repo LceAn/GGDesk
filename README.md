@@ -15,7 +15,7 @@ The earlier Python / Qt implementation is kept in `legacy/` as a migration refer
 
 ## Features
 
-- **Launch page** — app grid with native icons (exe, `.lnk`, and Apps list sources with tiered fallback and multi-level caching), single-click launch, a right-click menu for run as administrator, open file location, copy target path or name, pin to front, pin to taskbar, move to category, rename, alias, edit target path, per-shortcut hotkey, properties, and undoable removal. Search matches pinyin, initials, and concatenated forms; aliases, category filters with counts, five sort orders (name, usage, date added, manual drag, recently used), icon-only mode, one-click launch of a whole category, switch to an already running window, and drag-and-drop of exe / lnk files.
+- **Launch page** — app grid with native icons (exe, `.lnk`, and Apps list sources with tiered fallback and multi-level caching), single-click launch, a right-click menu for run as administrator, open file location, copy target path or name, pin to front, pin to taskbar, move to category, rename, alias, edit target path, per-shortcut hotkey, properties, and undoable removal. Search matches pinyin, initials, and concatenated forms; aliases, category filters with counts, five sort orders (name, frequent, lifetime count, date added, manual drag), icon-only mode, one-click launch of a whole category, switch to an already running window, and drag-and-drop of exe / lnk files.
 - **Search box direct actions** — the first result acts immediately on Enter: arithmetic, unit conversion, opening URLs, keyword search, file search, window switching, and running commands (see the table under [Usage](#usage)).
 - **System command library** — 81 built-in commands across power, common tools, administrative tools, Control Panel items, and Windows Settings pages. Destructive commands such as shutdown and restart ask for confirmation first.
 - **Desktop fences** — groups desktop icons into four titled fences (shortcuts, folders, files, system), drawn above the wallpaper and below the icons. The original positions are saved and can be restored in one click; the desktop page shows a full-width thumbnail, per-fence icon lists, column limits, and a visibility toggle.
@@ -65,6 +65,18 @@ Data and configuration follow the executable: GGDesk walks up from the executabl
 | Move between results / launch | Arrow keys / `Enter` |
 | Step back one level; finally hide the window | `Esc` |
 | Help | `F1` (or `?` when the search box is empty) |
+
+### Bring frequent apps to the top
+
+Select **常用优先** in the launcher's sort menu or the default sort setting.
+Pins stay at the top of the home grid. GGDesk weighs the existing local launch count
+on a logarithmic scale and halves its weight every 14 days after last use.
+Hover over a shortcut for its count and last launch date. The grid refreshes on
+refocus to keep a second click on the same shortcut.
+
+Exact names and aliases outrank partial matches. A shortcut with the alias `code`
+comes before a tool that only contains Code in its path. **热度** still uses lifetime
+counts. Changing modes preserves your manual order. Ranking runs locally.
 
 ## Configuration
 
