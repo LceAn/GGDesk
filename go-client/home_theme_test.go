@@ -13,6 +13,21 @@ import (
 	"testing"
 )
 
+func TestLauncherLogoDefaultAndExplicitChoice(t *testing.T) {
+	for _, layout := range []string{"top", "left", "minimal"} {
+		for _, saved := range []string{"", "true", "false"} {
+			values := map[string]string{"launcher_layout": layout}
+			if saved != "" {
+				values["launcher_show_logo"] = saved
+			}
+			got := mergeDefaults(values, defaultSettings)
+			if (got["launcher_show_logo"] == "true") != (saved != "false") {
+				t.Errorf("layout=%s saved=%q got=%q", layout, saved, got["launcher_show_logo"])
+			}
+		}
+	}
+}
+
 func homeThemeFixture(t *testing.T) *App {
 	t.Helper()
 	t.Chdir(t.TempDir())

@@ -268,7 +268,7 @@ func harnessLocalOnly(host string, next http.Handler) http.Handler {
 				"GetDesktopIconsVisible", "SetDesktopIconsVisible", "GetDesktopMigrationState", "PreviewDesktopMigration",
 				"MigrateDesktopWithVisibility", "MigrateDesktop", "RestoreDesktopMigration", "RefreshDesktopIcons",
 				"GetDesktopFenceState", "GetDesktopWidgetSettings", "GetHotCornerSettings", "GetUpdateState",
-				"ListPlugins", "ManagePlugin", "GetSystemTheme", "LoadHomeWallpaper", "GetAutoStart", "HotkeysPaused",
+				"ListPlugins", "ManagePlugin", "GetSystemTheme", "LoadHomeWallpaper", "SaveHomeTheme", "GetAutoStart", "HotkeysPaused",
 				"ListShortcuts", "ListWebSearches", "SystemCommands", "GetIconBase64", "ListShortcutStyles",
 				"ShortcutIconOverride", "GetShortcutTarget", "CheckShortcutTarget", "UsageSummary", "GetDataStats",
 				"ListBackups", "GetAISettings", "GetAIClassifyOptions", "SaveAIClassifyOptions", "ClearAIClassifyCache",

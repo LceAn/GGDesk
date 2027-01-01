@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // 列出可以切过去的窗口：别的进程的可见、带标题的窗口在列表里（标题、程序路径、句柄都对），
@@ -78,6 +80,21 @@ func TestSwitchToWindowChecksTheWindow(t *testing.T) {
 // 真的切过去：本进程那扇可见窗口可以被叫到前台（和「已运行则切到窗口」的测试走同一条路）。
 func TestSwitchToWindowActivatesVisibleWindow(t *testing.T) {
 	window := createTestWindow(t, "GGDesk 切换窗口激活测试", true)
+	// 只有收到输入的桌面能验证前台切换。锁屏时仍由单独的还原测试覆盖最小化窗口。
+	const uoiIO = 6
+	desktop, _, err := user32.NewProc("GetThreadDesktop").Call(uintptr(windows.GetCurrentThreadId()))
+	if desktop == 0 {
+		t.Fatalf("GetThreadDesktop: %v", err)
+	}
+	var receivesInput, needed uint32
+	ok, _, err := user32.NewProc("GetUserObjectInformationW").Call(desktop, uoiIO,
+		uintptr(unsafe.Pointer(&receivesInput)), unsafe.Sizeof(receivesInput), uintptr(unsafe.Pointer(&needed)))
+	if ok == 0 {
+		t.Fatalf("GetUserObjectInformationW(UOI_IO): %v", err)
+	}
+	if receivesInput == 0 {
+		t.Skip("测试桌面没有接收输入，前台切换需在解锁的交互会话中验证")
+	}
 	before, _, _ := procGetForegroundWindow.Call()
 	procShowWindow.Call(window, swMinimizeForTest)
 	if iconic, _, _ := procIsIconic.Call(window); iconic == 0 {

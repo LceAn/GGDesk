@@ -6,7 +6,9 @@
 
 ### Extensions
 
-**Settings → Plugins** includes 25 official packages that work offline. Check permissions, install, disable, remove, or pin a page to the sidebar. Search for `!` to see enabled plugin pages. Actions without pages appear in search, context menus or the relevant settings.
+**Settings → Plugins** opens on **Installed**. Choose **Open** or the action on the row. Find the remaining offline packages under **Discover**. If a search matches only outside the current view, press Enter to keep the query and switch to the matching results.
+
+Enabled tools with dedicated pages stay in the sidebar. Pinning changes their order, not their visibility. Type `!` in the launcher to list enabled plugins. Calculator & units, Taskbar pinning and Run as another user have their own pages.
 
 | Group | Enabled on first use | Optional installs |
 |---|---|---|
@@ -39,7 +41,11 @@ Use **Restore** under Settings → Scan apps, even after restarting. This restor
 
 ### Home theme
 
-The whole launcher uses Windows Acrylic without a picture or a second inset panel. The previous Prism preset now uses native glass and retains your material adjustments. Images are opt-in. Under **Material**, adjust frosting, tint, highlights, window corners and control radii. Padding moves the content, not the glass. **Settings → General → Search** can keep the search field visible, with a category picker in the top layout. Minimal mode keeps search on demand. Use `Ctrl+F` to focus the filter when scan results are visible.
+For a see-through launcher without wallpaper or an inset panel, open **Settings → Home theme**, select **Glass**, choose **Clear**, **Rich frost** or **Luminous**, and click **Apply**. The three glass options change the material without replacing your picture, spacing or icons. Adjust frosting, density, highlights and corners under **Surface**.
+
+![Rich frost preview and surface controls with the Glass background](glass.png)
+
+**Settings → General → Appearance → Show GGDesk logo** applies across layouts. New profiles show the logo by default. Upgrades keep an explicit preference. **General → Search** can keep the search field visible, with a category picker in the top layout. Minimal mode keeps search on demand. Use `Ctrl+F` to focus the filter when scan results are visible.
 
 Desktop grids and widgets never change the system wallpaper. With a single monitor and a static fill or stretched background, glass can sample the local Windows wallpaper cache after a move. Other configurations use a translucent backing. No screen capture is used.
 
@@ -51,7 +57,7 @@ Switching presets or restoring defaults keeps your custom photo available. To re
 
 | Input | What it does |
 |---|---|
-| `!`, `! bookmarks`, `# design`, `: project` | List plugin pages, filter plugins, search bookmarks and tags with the relevant extensions enabled |
+| `!`, `! bookmarks`, `# design`, `: project` | List enabled plugins, filter plugins, search bookmarks and tags with the relevant extensions enabled |
 | `vol 40`, `vol +5`, `mute` | Set volume, adjust volume or mute on submission |
 | `12*34`, `sqrt(16)`, `2^10` | Arithmetic; Enter copies the result |
 | `10km to mi`, `100f to c`, `1公斤 转 磅` | Unit conversion |

@@ -97,6 +97,9 @@ test("单位换算：同类单位之间，中英文写法都认", () => {
   assert.equal(convertUnits("10km to mi")?.copy, "6.2137119 mi");
   assert.equal(convertUnits("100f to c")?.value, "37.777778");
   assert.equal(convertUnits("-40C to F")?.value, "-40");
+  assert.equal(convertUnits("32 F to C")?.copy, "0 °C");
+  assert.equal(convertUnits("0.00000000001 m to km")?.value, "1e-14");
+  assert.equal(convertUnits("32.000018 F to C")?.value, "0.00001");
   assert.equal(convertUnits("0k to c")?.value, "-273.15");
   assert.equal(convertUnits("1gb to mb")?.value, "1024");
   assert.equal(convertUnits("1.5 GB in MB")?.value, "1536");

@@ -30,6 +30,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ArrowLeftRight,
+  Delete,
   CopyCheck,
   Database,
   FileOutput,
@@ -255,6 +257,8 @@ const ACTION_ICONS = {
   ChevronDown,
   ChevronRight,
   Copy,
+  ArrowLeftRight,
+  Delete,
   CopyCheck,
   Database,
   FileOutput,
@@ -397,7 +401,10 @@ const state = {
   pluginID: "",
   pluginBusy: "",
   pluginError: "",
-  pluginFilter: "all",
+  pluginFilter: "installed",
+  pluginStatus: "all",
+  pluginScroll: 0,
+  pluginNavScroll: 0,
   pluginGroup: "all",
   pluginQuery: "",
   pluginPins: readPluginPins(),
@@ -489,6 +496,7 @@ const state = {
   popupPosition: "remember",
   hideLabels: false,
   keepSearch: false,
+  showLogo: true,
   searchEngine: "bing",
   // 关键字搜索：网址带 {q} 的网页快捷方式（「添加网页搜索」加的），别名就是它的关键字。
   webSearches: [],
@@ -616,6 +624,7 @@ function restoreEarlyPreferences() {
     const layout = localStorage.getItem("ggdesk-layout");
     if (Object.hasOwn(LAUNCHER_LAYOUTS, layout)) state.layout = layout;
     state.keepSearch = localStorage.getItem("ggdesk-keep-search") === "true";
+    state.showLogo = localStorage.getItem("ggdesk-show-logo") !== "false";
     const size = Number(localStorage.getItem(earlyIconSizeKey));
     if (Number.isFinite(size) && size > 0) state.iconSize = Math.max(36, Math.min(64, size));
   } catch (_) {
@@ -629,6 +638,7 @@ function rememberEarlyPreferences() {
     localStorage.setItem(earlyIconSizeKey, String(state.iconSize));
     localStorage.setItem("ggdesk-layout", state.layout);
     localStorage.setItem("ggdesk-keep-search", String(state.keepSearch));
+    localStorage.setItem("ggdesk-show-logo", String(state.showLogo));
   } catch (_) {
     // 隐私模式等场景写不进去就算了。
   }
@@ -673,6 +683,7 @@ const extensions = extensionHost(state, {
   reloadSettings: async () => { state.rulesDraft = null; await loadSettings(); },
   clearIconCache: () => { resetIconWork(); state.iconCache = {}; },
   startShortcut: item => runShortcutAction("launch",Number(item.id),"",item),
+  runAs: item => runShortcutAction("launch-as-user",Number(item.id),"",item),
   pickDirectory:() => withNativeDialog(() => PickDirectory("选择工作目录")),
   updateStyle:loadStyles, shortcutIcon, shortcutStyle:id => state.shortcutStyles.get(id),
 });
@@ -722,12 +733,34 @@ function renderPluginRows() {
   drawActionIcons();
 }
 
-function openPlugin(id,itemID="") {
+async function openPlugin(id,itemID="") {
+  const entry = state.plugins?.find(p => p.info.id === id);
+  if (!entry?.enabled || entry.issue) {
+    state.pluginFilter = entry?.installed ? "installed" : "all";
+    state.pluginQuery = id;
+    state.pluginStatus = state.pluginGroup = "all";
+    return setView("plugins");
+  }
+  if (id === "ggdesk.system") return addSystemCommandsAction();
+  if (id === "ggdesk.web") return openWebSearchDialog();
+  const prefix = {"ggdesk.files":"? ", "ggdesk.switcher":"@ ", "ggdesk.command":"> "};
+  if (Object.hasOwn(prefix,id)) {
+    state.query = prefix[id];
+    state.activeIndex = -1;
+    state.searchOpen = true;
+    const ready = setView("quick");
+    openSearch();
+    const input = app.querySelector("#searchBox");
+    input?.setSelectionRange(state.query.length,state.query.length);
+    return ready;
+  }
   state.pluginID = id;
   state.toolItem = itemID;
   return setView(pluginViewID(id));
 }
-const homeTheme = bindHomeTheme(app, { state, esc, iconKey, showToast, readableError, setView });
+
+let brandLogoCount = 0;
+const homeTheme = bindHomeTheme(app, { state, esc, iconKey, brandLogo, showToast, readableError, setView });
 const cancelPlacement = bindDesktopMap(app, {
   editable: () => (isPluginView() || hasToolTiles()) && !showingFencePlan(state.fence) && !state.fenceBusy && !state.fence?.widgetsBusy,
   fence: () => state.fence,
@@ -802,13 +835,27 @@ function isSettingsView(view) {
 
 // 品牌标识：两个 G 互扣的字母标，内联成 SVG（几何见 build/brand-logo/）。
 // 同一页里可能出现多份（标题栏 + 关于页），而重绘还会再来一遍，所以渐变的 id 每次都换成唯一的。
-let brandLogoCount = 0;
 function brandLogo(variant = "ui", className = "") {
   const uid = `gg-brand-${++brandLogoCount}-`;
   return BRAND_MARK[variant]
     .replace(/id='/g, `id='${uid}`)
     .replace(/url\(#/g, `url(#${uid}`)
     .replace("<svg ", `<svg class="brand-logo ${className}" role="img" aria-label="GGDesk" `);
+}
+
+function syncBrand() {
+  const slot = app.querySelector(".titlebar-left");
+  const mark = slot?.querySelector(".launcher-mark");
+  if (!state.showLogo) mark?.remove();
+  else if (slot && !mark) {
+    const before = slot.querySelector(".settings-caption");
+    const logo = brandLogo("ui","launcher-mark");
+    if (before) before.insertAdjacentHTML("beforebegin",logo);
+    else slot.insertAdjacentHTML("afterbegin",logo);
+  }
+  const control = app.querySelector("#settingShowLogo");
+  if (control) control.checked = state.showLogo;
+  if (state.view === "appearance") homeTheme.sync();
 }
 
 function renderShell() {
@@ -1133,6 +1180,7 @@ async function loadSettings() {
   const layout = state.settings?.settings?.launcher_layout;
   state.layout = Object.hasOwn(LAUNCHER_LAYOUTS, layout) ? layout : "top";
   state.keepSearch = state.settings?.settings?.launcher_keep_search === "true";
+  state.showLogo = state.settings?.settings?.launcher_show_logo !== "false";
   applyLauncherLayout();
   // 扫描勾选持久化：上次扫了什么源，下次默认还是什么。
   if (state.settings?.settings?.scan_include_start_menu !== undefined) {
@@ -1264,7 +1312,7 @@ function render() {
   } else {
     const previous = view.querySelector("#settingsSearch");
     const focused = previous && previous === document.activeElement;
-    const scroll = view.querySelector(".settings-groups")?.scrollTop;
+    const scroll = view.querySelector(".plugin-links")?.scrollTop;
     const workspaceScroll = view.querySelector(".settings-content")?.scrollTop;
     view.innerHTML = settingsHub();
     view.querySelectorAll('input[type="range"]:not([data-ht])').forEach(updateRangeFill);
@@ -1274,10 +1322,11 @@ function render() {
       filterSettings(input);
     }
     if (focused) input.focus({preventScroll:true});
-    if (scroll != null) view.querySelector(".settings-groups").scrollTop = scroll;
-    else view.querySelector(".settings-tab.active")?.scrollIntoView({block:"nearest"});
-    if (workspaceScroll) view.querySelector(".settings-content").scrollTop = workspaceScroll;
+    view.querySelector(".plugin-links").scrollTop = scroll ?? state.pluginNavScroll;
+    if (scroll == null) view.querySelector(".settings-tab.active")?.scrollIntoView({block:"nearest"});
+    view.querySelector(".settings-content").scrollTop = workspaceScroll ?? (state.view === "plugins" ? state.pluginScroll : 0);
   }
+  syncBrand();
   if (state.view === "tool" && !state.error) {
     void extensions.mount(view.querySelector(".ext-page"), currentPlugin(), state.toolItem);
     state.toolItem = "";
@@ -1296,10 +1345,6 @@ function render() {
   }
   if (state.view === "quick" && !state.error) {
     syncSearchChrome();
-    const brand = app.querySelector(".launcher-mark");
-    const showLogo = state.settings?.settings?.launcher_show_logo === "true" && state.layout !== "minimal";
-    if (!showLogo) brand?.remove();
-    else if (!brand) app.querySelector(".titlebar-left")?.insertAdjacentHTML("afterbegin", brandLogo("ui","launcher-mark"));
     syncCategoryOverflow();
     observeShortcutIcons(state.shortcutRequest);
     // 整页重绘会把透镜连同旧网格一起丢掉，这里重新挂回新网格。
@@ -1310,13 +1355,13 @@ function render() {
 const SETTINGS_GROUPS = [
   ["界面", ["settings", "appearance"]],
   ["应用管理", ["library", "scan", "dedup", "rules"]],
-  ["扩展", ["plugins", "corners", "ai"]],
+  ["扩展", ["plugins"]],
   ["系统", ["data", "about"]],
 ];
 
 const SETTINGS_TERMS = {
   settings: "首页布局 顶部菜单 左侧菜单 极简面板 快捷键 热键 搜索 常驻搜索框 窗口 启动 托盘 置顶 隐藏 外观 深色 浅色 图标大小 名称 桌面图标 显示 标志 Logo GGDesk Windows",
-  appearance: "背景图 壁纸 颜色 圆角 间距 液态玻璃 毛玻璃 透明度 原生 材质",
+  appearance: "背景图 壁纸 颜色 圆角 间距 液态玻璃 毛玻璃 清透 饱满 流光 高光 透明度 原生 材质 Logo GGDesk 标志",
   library: "分类 自动识别 快捷页 导入 图标 别名 标签",
   scan: "目录 文件 发现结果 生成 快捷方式 桌面 迁移 显示 隐藏 图标 分类 刷新 快照 恢复",
   dedup: "重复 清理 失效",
@@ -1331,13 +1376,14 @@ const SETTINGS_TERMS = {
 function filterSettings(input) {
   const nav = input.closest(".settings-nav");
   const query = input.value.trim().toLocaleLowerCase().split(/\s+/);
-  const matchesTool = Boolean(query[0]) && filterPlugins(state.plugins, "all", input.value).length > 0;
+  const matches = new Set(query[0] ? filterPlugins(state.plugins, "all", input.value).map(p => p.info.id) : []);
   let found = false;
   for (const group of nav.querySelectorAll(".settings-group")) {
     let matched = false;
     for (const button of group.querySelectorAll(".settings-tab")) {
       const name = button.textContent.trim() + " " + (SETTINGS_TERMS[button.dataset.settingsView] || "");
-      button.hidden = !(matchesTool && button.dataset.settingsView === "plugins")
+      button.hidden = !(matches.size && button.dataset.settingsView === "plugins")
+        && !matches.has(button.dataset.pluginPage)
         && !query.every(q => name.toLocaleLowerCase().includes(q));
       if (!button.hidden) matched = true;
     }
@@ -1348,6 +1394,11 @@ function filterSettings(input) {
 }
 
 function settingsHub() {
+  const tab = ([id,label,icon]) => `
+    <button class="settings-tab ${state.view === id ? "active" : ""}" data-settings-view="${id}" aria-current="${state.view === id ? "page" : "false"}" title="${label}" aria-label="${label}">
+      <span class="settings-tab-icon"><i data-lucide="${icon}"></i></span>
+      <span>${label}</span>
+    </button>`;
   return `
     <div class="settings-hub">
       <aside class="settings-nav">
@@ -1357,15 +1408,13 @@ function settingsHub() {
         </label>
         <nav class="settings-groups" aria-label="设置">
           ${SETTINGS_GROUPS.map(([group, ids]) => `
-            <section class="settings-group">
+            <section class="settings-group ${ids.includes("plugins") ? "plugin-group" : ""}">
               <h2>${group}</h2>
-              ${SETTINGS_VIEWS.filter(([id]) => ids.includes(id) && (!["ai","corners"].includes(id) || toolOn(id))).map(([id, label, icon]) => `
-                <button class="settings-tab ${state.view === id ? "active" : ""}" data-settings-view="${id}" aria-current="${state.view === id ? "page" : "false"}">
-                  <span class="settings-tab-icon" title="${label}"><i data-lucide="${icon}"></i></span>
-                  <span>${label}</span>
-                </button>
-                ${id === "plugins" ? `<div class="pinned-plugins">${pluginNav(state,esc)}</div>` : ""}
-              `).join("")}
+              ${SETTINGS_VIEWS.filter(([id]) => ids.includes(id)).map(tab).join("")}
+              ${ids.includes("plugins") ? `<div class="plugin-links">
+                <div class="pinned-plugins">${pluginNav(state,esc)}</div>
+                ${SETTINGS_VIEWS.filter(([id]) => ["ai","corners"].includes(id) && toolOn(id)).map(tab).join("")}
+              </div>` : ""}
             </section>`).join("")}
           <p class="settings-no-match" role="status" hidden>未找到相关设置</p>
         </nav>
@@ -1507,7 +1556,7 @@ function quickView() {
               <i data-lucide="chevron-down"></i>
               <select id="compactCategory" aria-label="当前分类">${options(visibleCategories,state.selectedCategory)}</select>
             </label>` : ""}
-            <label class="launcher-sort-control" title="排序方式">
+            <label class="launcher-sort-control" title="${toolOn("insights") ? "智能排序结合启动次数与上次启动时间，热度按累计次数排序" : "排序方式"}">
               <i data-lucide="arrow-down-up"></i>
               <select id="sortBy" class="launcher-sort" aria-label="快捷方式排序">
                 <option value="name" ${state.sortBy === "name" ? "selected" : ""}>名称</option>
@@ -1578,7 +1627,7 @@ function shortcutRow(item, index) {
       + (item.category && item.category !== "默认" ? `\n分类：${item.category}` : "")
       + (command ? `\n${command.hint || ""}` : shortcutTarget(item) ? `\n${shortcutTarget(item)}` : "")
       + (item.aliases ? `\n别名：${item.aliases}` : "")
-      + (state.sortBy === "smart" ? `\n${smartHint(item)}` : "")
+      + (state.sortBy === "smart" ? `\n${smartHint(item,state.lang)}` : "")
       + (item.hotkey ? `\n热键：${item.hotkey}` : "");
   return `
     ${divider}<article class="launcher-result ${index === state.activeIndex ? "active" : ""}" data-id="${item.id}" data-index="${index}" title="${esc(tooltip)}" role="option" aria-label="${esc(item.name)}" aria-selected="${index === state.activeIndex}" tabindex="0" draggable="${item.quick ? "false" : "true"}">
@@ -2021,8 +2070,9 @@ function generalSettingsView() {
             <label class="checkline rule-toggle setting-toggle" title="启动页只显示图标，不显示名称（名称仍在悬停提示里）">
               <input id="settingHideLabels" type="checkbox" ${state.hideLabels ? "checked" : ""}> <span>隐藏图标名称</span>
             </label>
-            <label class="checkline rule-toggle setting-toggle" title="适用于顶部菜单和左侧菜单">
-              <input id="settingShowLogo" type="checkbox" ${state.settings?.settings?.launcher_show_logo === "true" ? "checked" : ""}> <span>显示 GGDesk 标志</span>
+            <label class="checkline rule-toggle setting-toggle logo-setting">
+              <input id="settingShowLogo" type="checkbox" role="switch" ${state.showLogo ? "checked" : ""}>
+              <span>${brandLogo("ui","setting-brand")}<span>显示 GGDesk Logo</span></span>
             </label>
             <label>默认排序
               <select id="settingSort" ${toolOn("insights") ? 'aria-describedby="sortHelp"' : ""}>
@@ -2963,6 +3013,7 @@ async function pluginAction(action, id = "") {
   const pkg = state.plugins?.find(item => item.info.id === id);
   const update = action === "update";
   let info = update ? pkg?.update : pkg?.info;
+  let reveal = false;
   try {
     if (action === "import") {
       info = await withNativeDialog(() => PreviewPluginFile());
@@ -3001,6 +3052,12 @@ async function pluginAction(action, id = "") {
     if (action === "refresh" && !state.pluginError) showToast(t("插件目录已更新","Catalog updated"));
     else if (action !== "refresh") {
       state.fence = null;
+      if (["install","import"].includes(action) && !state.pluginError) {
+        state.pluginFilter = "installed";
+        state.pluginStatus = state.pluginGroup = "all";
+        state.pluginQuery = "";
+        reveal = true;
+      }
       const verb = en ? {install:"installed",import:"installed",update:"updated",enable:"enabled",disable:"disabled",uninstall:"uninstalled"}
         : {install:"已安装",import:"已安装",update:"已更新",enable:"已启用",disable:"已停用",uninstall:"已卸载"};
       showToast(pluginName(info,state.lang) + (en ? " " : "") + verb[action]);
@@ -3010,7 +3067,14 @@ async function pluginAction(action, id = "") {
     if (state.view !== "plugins") showToast(state.pluginError,"error");
   } finally {
     state.pluginBusy = "";
-    if (state.view === "plugins") render();
+    if (state.view === "plugins") {
+      render();
+      if (reveal) {
+        const row = [...app.querySelectorAll(".ext-row")].find(el => el.dataset.pluginId === id);
+        row?.scrollIntoView({block:"nearest"});
+        row?.querySelector(".ext-open")?.focus({preventScroll:true});
+      }
+    }
     else if (state.view === "quick") await loadShortcuts({quiet:true});
     else if ((isPluginView() || state.view === "tool") && !currentPlugin()) await setView("plugins");
   }
@@ -3765,11 +3829,21 @@ async function handleClick(event) {
     WindowHide();
     return;
   }
+  const scope = event.target.closest("[data-plugin-scope]");
+  if (scope) {
+    state.pluginFilter = scope.dataset.pluginScope;
+    state.pluginStatus = state.pluginGroup = "all";
+    render();
+    app.querySelector(".settings-content").scrollTop = 0;
+    app.querySelector('[data-plugin-scope][aria-pressed="true"]')?.focus({preventScroll:true});
+    return;
+  }
   const filter = event.target.closest("[data-plugin-filter]");
   if (filter) {
     state.pluginGroup = filter.dataset.pluginFilter;
     if (filter.hasAttribute("data-clear-filter")) {
       state.pluginFilter = "all";
+      state.pluginStatus = "all";
       state.pluginQuery = "";
     }
     render();
@@ -3778,22 +3852,33 @@ async function handleClick(event) {
   }
   const pin = event.target.closest("[data-plugin-pin]");
   if (pin) {
-    const entry = currentPlugin();
-    if (!entry || entry.info.id !== pin.dataset.pluginPin) return;
+    const entry = state.plugins?.find(p => p.info.id === pin.dataset.pluginPin);
+    if (!entry?.enabled || entry.issue || state.pluginBusy) return;
     const id = entry.info.id;
-    if (state.pluginPins.has(id)) state.pluginPins.delete(id);
-    else state.pluginPins.add(id);
-    try { localStorage.setItem("ggdesk.plugin-pins.v1", JSON.stringify([...state.pluginPins])); }
-    catch (error) { showToast(readableError(error),"error"); }
+    const pins = new Set(state.pluginPins);
+    if (pins.has(id)) pins.delete(id);
+    else pins.add(id);
+    try { localStorage.setItem("ggdesk.plugin-pins.v1", JSON.stringify([...pins])); }
+    catch (error) { return showToast(readableError(error),"error"); }
+    state.pluginPins = pins;
+    const parent = pin.parentElement;
     pin.outerHTML = pluginPin(state,entry.info,esc);
     const links = app.querySelector(".pinned-plugins");
     if (links) links.innerHTML = pluginNav(state,esc);
+    if (pins.has(id)) app.querySelector(".plugin-links").scrollTop = 0;
+    const search = app.querySelector("#settingsSearch");
+    if (search?.value) filterSettings(search);
     drawActionIcons();
+    parent.querySelector("[data-plugin-pin]")?.focus({preventScroll:true});
+    links?.querySelector(".active")?.scrollIntoView({block:"nearest"});
     return;
   }
-  const pluginPage = event.target.closest("[data-plugin-page]");
-  if (pluginPage) {
-    await openPlugin(pluginPage.dataset.pluginPage);
+  const row = event.target.closest(".ext-row");
+  const pluginPage = event.target.closest("[data-plugin-page]") ||
+    (!event.target.closest("button, input, label, .ext-actions") && !window.getSelection()?.toString() && row?.querySelector(".ext-open"));
+  if (pluginPage && !pluginPage.disabled) {
+    try { await openPlugin(pluginPage.dataset.pluginPage); }
+    catch (error) { showToast(readableError(error),"error"); }
     return;
   }
   const pluginButton = event.target.closest("[data-plugin-action]");
@@ -4136,7 +4221,13 @@ async function handleClick(event) {
       if (target === "plugins" && query) {
         state.pluginQuery = filterPlugins(state.plugins, "all", query).length ? query : "";
         state.pluginFilter = "all";
-        state.pluginGroup = "all";
+        state.pluginStatus = state.pluginGroup = "all";
+        state.pluginScroll = 0;
+      } else if (target === "plugins" && settingsViewButton.closest(".settings-nav")) {
+        state.pluginQuery = "";
+        state.pluginFilter = "installed";
+        state.pluginStatus = state.pluginGroup = "all";
+        state.pluginScroll = 0;
       }
       await setView(target);
       if (target === "plugins" && query) app.querySelector("#pluginSearch")?.select();
@@ -4376,8 +4467,12 @@ async function setView(view, {previewTheme = false} = {}) {
   if (navigation !== viewGeneration) return;
   if ((isPluginView(view) || view === "tool") && !currentPlugin() || ["ai","corners"].includes(view) && !toolOn(view)) {
     state.pluginFilter = "all";
+    state.pluginStatus = state.pluginGroup = "all";
+    state.pluginQuery = "";
     view = "plugins";
   }
+  if (state.view === "plugins" && view !== "plugins") state.pluginScroll = app.querySelector(".settings-content")?.scrollTop || 0;
+  state.pluginNavScroll = app.querySelector(".plugin-links")?.scrollTop ?? state.pluginNavScroll;
   restoreViewSession(view);
   // 切换视图必须立即生效：先切换 state.view 并重绘界面，
   // 再在后台刷新该视图所需的数据。这样即使后端取数报错或卡住，
@@ -4441,14 +4536,22 @@ async function handleChange(event) {
   if (target.id === "desktopIconsVisible") {
     await changeDesktopVisibility(target);
   } else if (target.id === "settingShowLogo") {
+    target.disabled = true;
+    const previous = state.showLogo;
+    state.showLogo = target.checked;
+    syncBrand();
     try {
-      await persistSetting("launcher_show_logo", String(target.checked));
+      await persistSetting("launcher_show_logo", String(state.showLogo));
     } catch (error) {
-      target.checked = !target.checked;
+      state.showLogo = previous;
       showToast(readableError(error), "error");
+    } finally {
+      target.disabled = false;
+      syncBrand();
+      if (state.view === "quick") syncCategoryOverflow();
     }
   } else if (target.id === "pluginStatus") {
-    state.pluginFilter = target.value;
+    state.pluginStatus = target.value;
     renderPluginRows();
   } else if (target.dataset.pluginToggle) {
     await pluginAction(target.checked ? "enable" : "disable",target.dataset.pluginToggle);
@@ -5157,7 +5260,8 @@ async function handleKeyDown(event) {
   if (event.target?.id === "pluginSearch" && event.key === "Enter") {
     event.preventDefault();
     const rows = app.querySelectorAll(".ext-list .ext-row");
-    if (rows.length === 1) rows[0].querySelector("[data-plugin-page]:enabled")?.click();
+    if (rows.length === 1) rows[0].querySelector(".ext-open:enabled")?.click();
+    else if (!rows.length) app.querySelector(".plugin-empty [data-plugin-scope]")?.click();
     return;
   }
   if (event.target?.id === "settingsSearch") {

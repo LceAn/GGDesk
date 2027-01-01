@@ -67,6 +67,9 @@
 #app:not(.view-quick) .titlebar-left { gap: 8px; }
 #app:not(.view-quick) .titlebar-btn:not(.close):hover { background: var(--line); box-shadow: none; }
 .settings-caption { font-size: 16px; color: var(--text-strong); font-weight: 600; }
+#app:not(.view-quick) .launcher-mark { width:25px; height:25px; pointer-events:none; }
+#app .logo-setting > span { display:inline-flex; align-items:center; gap:8px; }
+#app .setting-brand { width:23px; height:23px; }
 #app .main-settings, #app .main-settings #view { height: 100%; padding: 0; overflow: hidden; }
 #app .main-settings #view:has(> .empty) { overflow: auto; padding: var(--gutter); }
 #app .settings-hub {
@@ -115,9 +118,21 @@
   outline: none;
 }
 #app .main-settings #settingsSearch:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.settings-groups { flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: transparent transparent; padding: 0 10px 18px 12px; }
-.settings-groups:hover { scrollbar-color: var(--line-strong) transparent; }
-.settings-group h2 { font-size: 12px; font-weight: 500; color: var(--text-faint); line-height: 20px; margin: 14px 0 4px 13px; }
+.settings-groups {
+  display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden auto;
+  overscroll-behavior:contain; scrollbar-width:thin; padding:0 10px 9px 12px;
+}
+.settings-group { flex:none; }
+.settings-group h2 { font-size:12px; font-weight:500; color:var(--text-faint); line-height:18px; margin:9px 0 3px 13px; }
+.settings-group.plugin-group { display:flex; flex:1; flex-direction:column; min-height:122px; }
+.plugin-group > .settings-tab { flex:none; }
+.plugin-links {
+  min-height:0; overflow:hidden auto; overscroll-behavior:contain; scrollbar-width:thin;
+  scrollbar-color:var(--line-strong) transparent; margin:3px -6px 0 0; padding-right:1px;
+}
+.plugin-links:empty { display:none; }
+.plugin-links .settings-tab { scroll-margin-block:3px; }
+.plugin-group + .settings-group { padding-top:4px; border-top:1px solid var(--line); }
 .settings-no-match { font-size: 13px; margin: 16px 10px; color: var(--text-muted); }
 #app .settings-nav [hidden] { display: none; }
 #app .settings-nav .settings-tab {
@@ -126,8 +141,8 @@
   justify-content: flex-start;
   gap: 11px;
   width: 100%;
-  height: 38px;
-  min-height: 38px;
+  height: 35px;
+  min-height: 35px;
   border-radius: 20px;
   margin: 1px 0;
   padding: 0 13px;
@@ -141,7 +156,11 @@
 #app .settings-nav .settings-tab.active { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: none; }
 #app .settings-nav .settings-tab-icon { display: grid; place-items: center; background: transparent; color: inherit; width: 18px; height: 18px; box-shadow: none; flex-shrink: 0; }
 #app .settings-nav .settings-tab-icon svg { width: 17px; height: 17px; }
-#app .settings-nav .plugin-tab { padding-left: 32px; font-size: 13px; }
+#app .settings-nav .plugin-links .settings-tab { padding-left:22px; font-size:13px; height:34px; min-height:34px; }
+#app .settings-nav .plugin-tab .plugin-pinned { order:1; width:13px; height:13px; opacity:.78; margin-left:auto; flex:none; }
+#app .settings-nav .plugin-tab:not(.active) .plugin-pinned { color:var(--accent-strong); }
+#app .settings-nav .pinned-plugins { display:contents; }
+#app .settings-nav .pinned-plugins:not(:has(.settings-tab:not([hidden]))) { display:none; }
 #app .settings-content {
   display: block;
   height: 100%;
@@ -383,14 +402,14 @@
 @media (max-width: 970px) {
   #app:not(.view-quick) { --rail: 183px; --gutter: 21px; }
   #app .settings-nav .settings-tab { gap: 8px; }
-  #app .settings-nav .plugin-tab { padding-left: 24px; }
+  #app .settings-nav .plugin-links .settings-tab { padding-left:18px; padding-right:7px; }
   #app .settings-content .page-header h1 { font-size: 24px; }
   #app .settings-content .panel { padding: 15px; }
   #app .settings-content .page-header { margin-bottom: 16px; }
 }
 @media (max-height: 680px) {
-  #app .settings-nav .settings-tab { height: 34px; min-height: 34px; }
-  .settings-group h2 { margin-top: 8px; margin-bottom: 1px; }
+  #app .settings-nav .settings-tab, #app .settings-nav .plugin-links .settings-tab { height:31px; min-height:31px; }
+  .settings-group h2 { margin-top:5px; margin-bottom:1px; }
   #app .layout-scene { height: 91px; }
   #app .layout-scene { padding: 10px 16px; }
   #app .layout-dots span { width: 10px; height: 10px; }
@@ -408,10 +427,15 @@
   #app .home-themes .ht-presets { margin: 14px 0; }
   #app .home-themes .ht-presets button { font-size: 12px; }
 }
+@media (max-height:610px) {
+  .settings-group h2 { display:none; }
+  .settings-group + .settings-group { padding-top:5px; margin-top:5px; border-top:1px solid var(--line); }
+  .settings-group.plugin-group { min-height:118px; }
+}
 @media (max-width: 650px) {
   #app:not(.view-quick) { --rail: 62px; --gutter: 12px; }
-  #app .settings-nav .settings-tab > span:last-child, .settings-group h2, .settings-find { display: none; }
-  #app .settings-nav .settings-tab { padding: 0; justify-content: center; border-radius: 12px; }
+  #app .settings-nav .settings-tab > span:last-child, #app .settings-nav .plugin-pinned, .settings-group h2, .settings-find { display: none; }
+  #app .settings-nav .settings-tab, #app .settings-nav .plugin-links .settings-tab { padding: 0; justify-content: center; border-radius: 12px; }
   #app .settings-groups { padding: 0 9px 16px; }
   .settings-group + .settings-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 }

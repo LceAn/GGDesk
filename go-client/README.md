@@ -11,6 +11,7 @@ go test ./...                            # 单元测试（CI 跑的就是它，�
 npm --prefix frontend test               # 前端测试；可设置 GGDESK_TEST_PLAYWRIGHT 跑浏览器用例
 go run ./cmd/plugincatalog -check        # 校验发行目录和离线包
 pwsh -File ./package-windows.ps1         # Windows 构建后生成独立 EXE、便携 ZIP 和校验文件
+pwsh -File ./package-windows.ps1 -Installer  # 在新输出目录同时生成安装程序，需 Inno Setup 6
 ```
 
 - 改了 Go 的绑定方法或者 `frontend/src/main.js` 之后，`frontend/wailsjs/` 要重新生成（`wails build` 或 `wails generate module`）并一起提交。
@@ -22,8 +23,9 @@ pwsh -File ./package-windows.ps1         # Windows 构建后生成独立 EXE、�
 - 官方插件声明在 `plugins/packages/`，功能入口和权限由宿主校验。社区插件指南、JSON Schema 和示例见[接口文档](plugins/README.md)。
 - 改包后运行 `go run ./cmd/plugincatalog`，再运行上面的目录校验和测试。发版时同步更新 `app.go` 的 `appVersion` 与 `wails.json` 的 `info.productVersion`。
 - 打包脚本默认读取 `build/bin/go-client.exe`，输出到新的 `build/bin/release-版本号` 目录。可用 `-Binary` 和 `-OutDir` 指定输入与新目录。脚本校验版本、插件目录和压缩包，仅读取明确列出的文件，不上传发布物。便携版说明见 [START-HERE.md](START-HERE.md)。
+- `-Installer` 优先使用 PATH 中的 ISCC.exe，也可以指定 `-IsccPath`。安装向导支持中英文，默认按当前用户安装到 `%LOCALAPPDATA%\Programs\GGDesk`，不写入便携配置，不在卸载时清理个人数据。
 
-GitHub Release 标签使用 `vX.Y.Z`。上传 `GGDeskGo.exe`、`GGDeskGo.exe.sha256`、`GGDesk-X.Y.Z-windows-amd64.zip` 和同名 ZIP 校验文件。自动更新器读取最新正式版的 EXE 和校验值。
+GitHub Release 使用 `vX.Y.Z` 标签。发布 `GGDesk-X.Y.Z-windows-amd64-setup.exe`、`GGDesk-X.Y.Z-windows-amd64.zip`、`GGDeskGo.exe`，以及三份同名的 `.sha256` 文件。自动更新器只读取最新正式版的独立 EXE 和校验值。
 
 ## 数据路径
 

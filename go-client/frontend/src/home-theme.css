@@ -77,6 +77,42 @@
 .ht-preview[data-layout="left"] .ht-bar { flex-direction: column; align-items: stretch; }
 .ht-preview[data-layout="left"] .ht-bar svg { margin: auto 0 4px 5px; }
 .ht-preview[data-layout="minimal"] :is(.ht-bar, .ht-top) { display: none; }
+/* Compact material samples share a neutral base. No wallpaper is applied. */
+.ht-recipes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-top:15px; }
+.ht-recipes button {
+  position:relative; display:flex; align-items:center; justify-content:center; gap:7px;
+  min-height:44px; padding:6px 5px; min-width:0; border-radius:8px; color:var(--text);
+  font-size:12px; font-weight:500; text-align:center; background:var(--surface);
+  box-shadow:inset 0 0 0 1px var(--line-strong);
+}
+.ht-recipes button:hover { box-shadow:inset 0 0 0 1px var(--accent); }
+.ht-recipes button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent-strong); box-shadow:inset 0 0 0 1.5px var(--accent); }
+.ht-recipes button > svg {
+  display:none; position:absolute; top:3px; right:3px; padding:2px; width:15px; height:15px;
+  border-radius:50%; color:var(--on-accent); background:var(--accent); stroke-width:3;
+}
+.ht-recipes button[aria-pressed=true] > svg { display:block; }
+.ht-glass-swatch {
+  position:relative; flex:none; display:block; width:25px; height:25px; border-radius:7px;
+  background:linear-gradient(147deg,#dceff5 5%,#8fbbdd 45%,#5682bb 46%,#335e8d);
+  overflow:hidden; isolation:isolate;
+}
+.ht-glass-swatch::after {
+  content:""; position:absolute; inset:0; border-radius:inherit; background:#ffffff0d;
+  box-shadow:inset 1px 1px 1px #fffc,inset -1px -1px 1px #18374e38;
+}
+[data-ht-glass=rich] .ht-glass-swatch::after { background:#ffffff50; backdrop-filter:blur(5px); box-shadow:inset 1px 2px 4px #fff9,inset -1px -2px 4px #2f5c813b; }
+[data-ht-glass=flow] .ht-glass-swatch::after {
+  background:linear-gradient(122deg,#fff9,transparent 46% 72%,#fffa); backdrop-filter:blur(2px) saturate(1.4);
+  box-shadow:inset 1px 2px 1px #fffb,inset -2px -2px 2px #e7f6ff9c,inset 0 -4px 5px #284a8055;
+}
+@container themes (min-width:701px) and (max-width:860px) {
+  .ht-recipes button { flex-direction:column; gap:4px; }
+  .ht-glass-swatch { width:34px; height:19px; }
+}
+@container themes (max-width:410px) {
+  .ht-recipes button { flex-direction:column; gap:4px; }
+}
 .ht-presets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 18px; }
 .ht-presets button { display: grid; grid-template-columns: minmax(0,1fr); gap: 7px; justify-items: center; padding: 0; min-width: 0; color: var(--text-muted); font-size: 12px; background: transparent; }
 .ht-presets button[aria-pressed="true"] { color: var(--accent-strong); font-weight: 600; }

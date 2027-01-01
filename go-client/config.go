@@ -100,7 +100,7 @@ var defaultSettings = map[string]string{
 	"focus_running": "false",
 	// launcher_hide_labels：启动页只显示图标、不显示名称。
 	"launcher_hide_labels": "false",
-	"launcher_show_logo":   "false",
+	"launcher_show_logo":   "true",
 	"launcher_keep_search": "false",
 	// search_engine：搜索框里没有匹配项时「联网搜索」用的引擎（见前端的搜索引擎表）。
 	"search_engine":           "bing",

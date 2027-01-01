@@ -242,7 +242,7 @@ export function searchEngineName(engineId) {
 
 // 单位表。base = (数值 + offset) × factor，换算时先换成类内基准单位再换回去。
 // aliases 是认得的写法，统一转小写后比较。
-const UNITS = [
+export const UNITS = [
   // 长度（基准：米）
   { label: "m", kind: "length", factor: 1, aliases: "m meter meters metre metres 米 公尺" },
   { label: "km", kind: "length", factor: 1e3, aliases: "km kilometer kilometers kilometre kilometres 公里 千米" },
@@ -337,7 +337,11 @@ export function convertUnits(text) {
   const to = UNIT_BY_ALIAS.get(match[3].toLowerCase());
   if (!Number.isFinite(value) || !from || !to || from.kind !== to.kind || from === to) return null;
   const base = (value + (from.offset || 0)) * from.factor;
-  const converted = base / to.factor - (to.offset || 0);
+  const offset = to.offset || 0;
+  const delta = base / to.factor - offset;
+  // Offset conversions can cancel almost equal numbers (32 F to 0 C).
+  // Preserve tiny results for pure scale conversions, e.g. metres to km.
+  const converted = Math.abs(delta) <= Number.EPSILON * offset * 2 ? 0 : delta;
   if (!Number.isFinite(converted)) return null;
   // 8 位有效数字足够日常用，再多只是把换算系数的小数尾巴带出来。
   const digits = formatResult(Number(converted.toPrecision(8)));

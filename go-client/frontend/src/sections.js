@@ -2,9 +2,10 @@ export function validSort(value) {
   return ["name", "smart", "count", "recent", "added", "custom"].includes(value);
 }
 
-export function smartHint(item) {
-  if (!(item.runCount > 0)) return "尚未使用";
+export function smartHint(item, lang) {
+  if (!(item.runCount > 0)) return lang === "en-US" ? "Never launched" : "尚未使用";
   const last = String(item.lastRunAt || "").slice(0, 10);
+  if (lang === "en-US") return `Launched ${item.runCount} times` + (/^\d{4}-\d{2}-\d{2}$/.test(last) ? ` · Last ${last}` : "");
   return `已启动 ${item.runCount} 次` + (/^\d{4}-\d{2}-\d{2}$/.test(last) ? ` · 上次 ${last}` : "");
 }
 

@@ -2,7 +2,7 @@
 // and plugin matches remain authoritative; only reveal additional matches.
 const terms = {
   settings: "常规 general startup launch sign in login background autostart auto start window minimize close quit tray position cursor display always on top focus blur hide show theme appearance dark light mode glass icon size labels desktop icons search engine sort layout top menu side minimal keyboard shortcuts hotkeys hot key panel toggle logo",
-  appearance: "首页主题 home theme appearance wallpaper background photo image picture opacity color colour tint accent transparency radius corners padding layout glass liquid frosted blur saturation material surface icon base spacing shadow",
+  appearance: "首页主题 home theme appearance wallpaper background photo image picture opacity color colour tint accent transparency radius corners padding layout glass clear liquid frosted rich luminous logo blur saturation material surface icon base spacing shadow",
   library: "快捷方式 shortcuts library manage apps categories category name aliases tags classify sort move remove delete",
   scan: "扫描程序 scan apps programs directory folder file path generate create shortcut start menu store desktop migration migrate snapshot restore icons sources results output links",
   dedup: "清理去重 duplicates dedup cleanup clean remove similar names",

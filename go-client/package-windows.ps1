@@ -2,12 +2,26 @@
 [CmdletBinding()]
 param(
     [string]$Binary = (Join-Path $PSScriptRoot 'build/bin/go-client.exe'),
-    [string]$OutDir
+    [string]$OutDir,
+    [switch]$Installer,
+    [string]$IsccPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
+
+if ($Installer) {
+    if (!$IsccPath) {
+        $IsccPath = @(
+            (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    }
+    if (!$IsccPath) { throw 'Install Inno Setup 6 or pass -IsccPath.' }
+    $IsccPath = (Get-Item -LiteralPath $IsccPath).FullName
+}
 
 $version = (Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot/wails.json" | ConvertFrom-Json).info.productVersion
 $app = Get-Item -LiteralPath $Binary
@@ -85,3 +99,12 @@ Set-Content -LiteralPath "$zip.sha256" -Encoding ascii -Value "$zipHash  $([IO.P
 "GGDesk $version | $($catalog.Count) packages | $($files.Count) ZIP entries verified"
 "EXE: $exe $sha"
 "ZIP: $zip $zipHash"
+
+if ($Installer) {
+    & $IsccPath "/DAppVersion=$version" "/DReleaseDir=$dir" "$PSScriptRoot/build/windows/installer/ggdesk.iss"
+    if ($LASTEXITCODE -ne 0) { throw "Setup compiler failed: $LASTEXITCODE" }
+    $setup = Join-Path $dir "GGDesk-$version-windows-amd64-setup.exe"
+    $setupHash = (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$setup.sha256" -Encoding ascii -Value "$setupHash  $([IO.Path]::GetFileName($setup))"
+    "SETUP: $setup $setupHash"
+}

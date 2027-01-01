@@ -6,6 +6,7 @@ import { LoadHomeWallpaper, SaveHomeTheme, SetLauncherCorners } from "../wailsjs
 import {
   ORIGINAL, BACKGROUNDS, FITS, INKS, BASES, MATERIALS, CORNERS, LIMITS,
   preset, readTheme, sameTheme, inkForColor, sampleWallpaper, resolvedInk,
+  GLASS_RECIPES, applyGlass, glassRecipe, glassOptics,
 } from "./home-theme-model.js";
 
 const images = { dawn, coast, dusk };
@@ -73,6 +74,7 @@ function paint(el, t, photo, dark, preview = false) {
   el.style.setProperty("--scene-image", image ? "var(--home-image)" : "none");
   el.style.setProperty("--scene-bg", t.background === "solid" ? t.color : el.dataset.ink === "light" ? "#242a31" : "#dfe5ec");
   const scale = preview ? 0.5 : 1;
+  const {haze, spread, shine} = glassOptics(t);
   const props = {
     accent: t.accent, "on-accent": inkForColor(t.accent) === "dark" ? "#091425" : "#ffffff",
     color: t.color, opacity: t.opacity / 100, tint: t.tint / 100,
@@ -80,8 +82,8 @@ function paint(el, t, photo, dark, preview = false) {
     position: t.fit === "tile" ? "0 0" : `${t.position % 3 * 50}% ${Math.floor(t.position / 3) * 50}%`,
     repeat: t.fit === "tile" ? "repeat" : "no-repeat",
     blur: `${t.blur * scale}px`, saturation: `${t.saturation}%`,
-    density: `${t.density}%`, frost: `${t.frost * scale}px`, haze: `${t.frost * 0.55}%`,
-    inset: `${t.inset * scale}px`, gleam: t.gleam / 100,
+    density: `${t.density}%`, frost: `${t.frost * scale}px`, haze: `${haze}%`,
+    inset: `${t.inset * scale}px`, gleam: shine, spread: `${spread * scale}px`,
     radius: `${t.radius * scale}px`, "icon-radius": `${t.iconRadius * scale}px`,
     gap: `${t.spacing * scale}px`,
   };
@@ -117,12 +119,16 @@ function dropDown(key, label, options) {
   </select></label>`;
 }
 
-function previewMarkup(state, esc, iconKey) {
+function previewMarkup(state, esc, iconKey, brandLogo) {
   const apps = state.shortcuts.filter(item => !item.quick && state.iconCache[iconKey(item)]).slice(0, 10);
   const labels = ["全部", ...state.categories.filter(x => x !== "全部" && x !== "默认").slice(0, 2)];
   if (labels.length === 1) labels.push("办公", "常用");
   return `<div class="ht-preview" data-layout="${state.layout}" aria-label="首页预览">
-    <div class="ht-top" aria-hidden="true">${icon("settings")}${state.keepSearch ? `<span class="ht-search">${icon("search")}</span>` : icon("search")}<span></span>${icon("minus")}${icon("maximize-2")}${icon("x")}</div>
+    <div class="ht-top" aria-hidden="true">
+      ${brandLogo("ui","ht-mark")}
+      ${icon("settings")}${state.keepSearch ? `<span class="ht-search">${icon("search")}</span>` : icon("search")}
+      <span></span>${icon("minus")}${icon("maximize-2")}${icon("x")}
+    </div>
     <div class="ht-screen" aria-hidden="true">
       <div class="ht-bar">${labels.map(label => `<span>${esc(label)}</span>`).join("")}${icon("arrow-down-up")}</div>
       <div class="ht-grid" style="--demo-size:${Math.round(state.iconSize / 2)}px">
@@ -134,6 +140,16 @@ function previewMarkup(state, esc, iconKey) {
         }).join("")}
       </div>
     </div>
+  </div>`;
+}
+
+function glassChoices() {
+  return `<div class="ht-recipes" role="group" aria-label="玻璃效果">
+    ${Object.entries(GLASS_RECIPES).map(([id,{label}]) => `
+      <button type="button" data-ht-glass="${id}" aria-pressed="false">
+        <span class="ht-glass-swatch" aria-hidden="true"></span>
+        <span>${label}</span>${icon("check")}
+      </button>`).join("")}
   </div>`;
 }
 
@@ -169,7 +185,7 @@ function editorMarkup() {
       ${choices("material", "窗口材质", MATERIALS)}
       <div data-ht-show="glassControls">
         ${range("frost", "磨砂强度")}${range("density", "材质浓度")}
-        <div data-ht-show="liquid">${range("gleam", "边缘高光")}</div>
+        ${range("gleam", "边缘高光")}
       </div>
       ${dropDown("corners", "窗口圆角 · Windows 11", CORNERS)}
       ${range("radius", "控件圆角")}
@@ -180,14 +196,15 @@ function editorMarkup() {
       ${range("iconRadius", "底板圆角")}
       ${range("spacing", "图标间距")}
       <label class="ht-row ht-check rule-toggle"><span>图标投影</span><input type="checkbox" data-ht="shadow"></label>
+      <label class="ht-row ht-check rule-toggle"><span>显示 GGDesk Logo</span><input type="checkbox" role="switch" id="settingShowLogo"></label>
     </div>
   </section>`;
 }
 
-export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableError, setView }) {
+export function bindHomeTheme(app, { state, esc, iconKey, brandLogo, showToast, readableError, setView }) {
   let saved = { ...ORIGINAL };
   let draft = { ...saved };
-  let tab = "background";
+  let tab = "surface";
   let savedURL = "", pendingURL = "", failedPhoto = "", loading = "";
   let saving = false, decoding = false, previewing = false;
   let lastCorners = "";
@@ -272,7 +289,8 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
       </header>
       <div class="ht-workspace">
         <section class="ht-stage">
-          ${previewMarkup(state, esc, iconKey)}
+          ${previewMarkup(state, esc, iconKey, brandLogo)}
+          ${glassChoices()}
           <div class="ht-presets" role="group" aria-label="主题预设">
             ${Object.entries(BACKGROUNDS).map(([id, name]) =>
               `<button type="button" data-ht="background" value="${id}">
@@ -297,10 +315,16 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
     const picture = !["glass", "solid"].includes(draft.background);
     const visible = {
       glass: draft.background === "glass", solid: draft.background === "solid", picture,
-      liquid: draft.material === "liquid",
       tile: draft.fit === "tile", anchor: !["tile", "stretch"].includes(draft.fit), glassControls: draft.material !== "flat",
     };
     view.querySelectorAll("[data-ht-show]").forEach(el => { el.hidden = !visible[el.dataset.htShow]; });
+    view.querySelector(".ht-preview").dataset.logo = String(state.showLogo);
+    view.querySelector("#settingShowLogo").checked = state.showLogo;
+    const recipe = glassRecipe(draft);
+    for (const btn of view.querySelectorAll("[data-ht-glass]")) {
+      btn.disabled = busy;
+      btn.setAttribute("aria-pressed", String(recipe === btn.dataset.htGlass));
+    }
     const match = view.querySelector(".ht-match");
     match.hidden = draft.background !== "photo" || !draft.photoAccent || !photo;
     match.value = draft.photoAccent;
@@ -335,7 +359,10 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
     });
     view.querySelectorAll("[data-output]").forEach(el => {
       const key = el.dataset.output;
-      el.value = draft[key] + LIMITS[key][2];
+      el.value = key === "frost" && !picture
+        ? Math.round(draft.frost * 100 / LIMITS.frost[1]) + "%"
+        : draft[key] + LIMITS[key][2];
+      if (key === "frost") view.querySelector('input[data-ht="frost"]').setAttribute("aria-valuetext", el.value);
     });
     for (const [key, url] of Object.entries({...images, photo})) {
       const sample = view.querySelector(`.ht-presets [value="${key}"] .ht-sample`);
@@ -406,7 +433,7 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
   function click(event) {
     const btn = event.target.closest("button");
     if (!btn || btn.disabled || saving || decoding) return;
-    const {ht: key, htAction: action, htTab} = btn.dataset;
+    const {ht: key, htAction: action, htTab, htGlass} = btn.dataset;
     const value = btn.value;
     if (action === "preview") return setView("quick", {previewTheme:true});
     if (action === "back") return setView("appearance");
@@ -416,12 +443,15 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
       return;
     }
     if (action === "apply") return save();
-    if (action === "discard") {
+    if (htGlass) {
+      draft = applyGlass(draft,htGlass);
+      tab = "surface";
+    } else if (action === "discard") {
       draft = { ...saved };
       pendingURL = "";
     } else if (action === "reset") {
       draft = { ...preset(ORIGINAL.background, draft), corners: ORIGINAL.corners };
-      tab = "background";
+      tab = "surface";
     } else if (action === "remove") {
       pendingURL = "";
       if (draft.background === "photo") draft = preset(ORIGINAL.background, draft);
@@ -429,8 +459,8 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
       draft.photoInk = "light";
       draft.photoAccent = "";
     } else if (key === "background") {
-      draft = preset(value, draft);
-      tab = "background";
+      if (value !== draft.background) draft = preset(value, draft);
+      tab = value === "glass" ? "surface" : "background";
     } else if (key) {
       draft[key] = key === "position" ? Number(value) : value;
     }
@@ -465,7 +495,7 @@ export function bindHomeTheme(app, { state, esc, iconKey, showToast, readableErr
     sync();
   }
   return {
-    restore, page, mount, preview, previewBar, bindPreview,
+    restore, sync, page, mount, preview, previewBar, bindPreview,
     get previewing() { return previewing; },
     repaint: () => { apply(); sync(); },
   };

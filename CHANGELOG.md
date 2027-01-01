@@ -2,6 +2,12 @@
 
 本文件只记要点；每一版做了什么、怎么验的、哪些没验，完整记录在 [README/UpdateLog.md](README/UpdateLog.md)。
 
+## [v2.0.1](https://github.com/LceAn/GGDesk/releases/tag/v2.0.1) - 2027-01-02
+
+- 增加清透、饱满毛玻璃和流光三种材质，不附加背景图或内框。常规设置可显示或隐藏 GGDesk Logo。
+- 插件中心默认进入「已安装」，独立页面常驻侧栏，提供直接打开、置顶和跨范围搜索。
+- 提供中英文 Windows x64 安装包，保留便携 ZIP、单文件更新包及各自的校验值。
+
 ## [v2.0.0](https://github.com/LceAn/GGDesk/releases/tag/v2.0.0) - 2027-01-02
 
 - Go / Wails 客户端首个正式版，提供 Windows x64 便携 ZIP、独立 EXE 和各自的 SHA-256 校验文件。

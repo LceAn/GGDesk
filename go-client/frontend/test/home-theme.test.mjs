@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BACKGROUNDS, ORIGINAL, LIMITS, inkForColor, preset, readTheme, resolvedInk, sameTheme, sampleWallpaper,
+  glassRecipe, applyGlass, glassOptics,
 } from "../src/home-theme-model.js";
 
 test("默认只用原生液态玻璃，旧流光主题保留材质和自定义参数但不再铺图", () => {
@@ -21,6 +22,36 @@ test("默认只用原生液态玻璃，旧流光主题保留材质和自定义�
   assert.equal(legacy.corners, "system");
   assert.equal(resolvedInk(legacy, true), "light");
   assert.equal(resolvedInk(legacy, false), "dark");
+});
+test("玻璃档位只改材质，保留背景、图标、边距和文字偏好，能从配置识别", () => {
+  const custom = {...preset("photo"), photo:"a".repeat(32), tint:39, radius:13, inset:17, accent:"#217654", ink:"dark"};
+  for (const mode of ["clear", "rich", "flow"]) {
+    const next = applyGlass(custom,mode);
+    assert.equal(glassRecipe(readTheme(JSON.stringify(next))), mode);
+    for (const key of Object.keys(custom)) {
+      if (!["material","frost","gleam","density"].includes(key)) assert.equal(next[key],custom[key],key);
+    }
+    assert.equal(glassRecipe({...next,gleam:next.gleam - 1}), "");
+  }
+  assert.equal(glassRecipe({...custom,material:"flat"}), "");
+  assert.deepEqual(applyGlass(custom,"__proto__"),custom);
+  const flow = applyGlass(ORIGINAL,"flow");
+  assert.deepEqual([flow.material,flow.frost,flow.density,flow.gleam],["liquid",40,0,100]);
+  assert.equal(flow.background,"glass");
+  assert.equal(ORIGINAL.density,14);
+});
+
+test("原生毛玻璃的雾度、高光和厚度彼此独立，实色和关闭高光不会残留玻璃边", () => {
+  const rich = applyGlass(ORIGINAL,"rich");
+  const clear = glassOptics(applyGlass(ORIGINAL,"clear"));
+  const optics = glassOptics(rich);
+  assert.equal(rich.material,"frost");
+  assert.ok(optics.haze > clear.haze && optics.spread > clear.spread);
+  assert.ok(optics.shine > 0);
+  assert.equal(glassOptics({...rich,gleam:0}).shine,0);
+  assert.equal(glassOptics({...rich,frost:0}).haze,0);
+  assert.equal(glassOptics({...rich,material:"flat"}).shine,0);
+  assert.equal(glassOptics({...rich,material:"flat"}).haze,0);
 });
 
 test("默认蓝色强调按钮使用白字，明亮的薄荷色按钮使用深色文字", () => {

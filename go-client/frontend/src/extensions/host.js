@@ -16,6 +16,9 @@ const loaders = {
   portable: () => import("./portable.js"),
   archive: () => import("./archive.js"),
   collections: () => import("./collections.js"),
+  calc: () => import("./calculator.js"),
+  runas: () => import("./shortcut-actions.js"),
+  taskbar: () => import("./shortcut-actions.js"),
 };
 
 export const enabled = (state, tool) => Boolean(state.plugins?.some(p =>
@@ -127,7 +130,7 @@ export function pluginActions(state,query) {
   for (const [i,[key,aliases]] of Object.entries(pluginAliases).entries()) {
     if (browse ? !matches.has("ggdesk."+key) : !aliases.includes(term) || !enabled(state,key)) continue;
     const info = state.plugins.find(p => p.info.id === "ggdesk."+key).info;
-    result.push(action(info,-100-i,key === "notes" && ["待办","todo","tasks"].includes(term) ? "tasks" : ""));
+    result.push(action(info,-1000-i,key === "notes" && ["待办","todo","tasks"].includes(term) ? "tasks" : ""));
   }
   if (browse) {
     for (const {info} of state.plugins || []) {

@@ -21,6 +21,37 @@ export const ORIGINAL = Object.freeze({
   base: "none", iconRadius: 14, spacing: 6, shadow: true, tint: 0,
 });
 
+// Recipes are a material adjustment, not a background or a replacement theme.
+export const GLASS_RECIPES = {
+  clear: {label:"清透玻璃", values:{material:"liquid", density:4, frost:4, gleam:44}},
+  rich: {label:"饱满毛玻璃", values:{material:"frost", density:24, frost:32, gleam:90}},
+  flow: {label:"流光玻璃", values:{material:"liquid", density:0, frost:40, gleam:100}},
+};
+
+export function applyGlass(theme, recipe) {
+  if (!Object.hasOwn(GLASS_RECIPES,recipe)) return theme;
+  return {...theme, ...GLASS_RECIPES[recipe].values};
+}
+
+export function glassRecipe(theme) {
+  return Object.keys(GLASS_RECIPES).find(id =>
+    Object.entries(GLASS_RECIPES[id].values).every(([key,value]) => theme[key] === value)
+  ) || "";
+}
+
+// Windows owns the acrylic behind the WebView. The same frost slider controls
+// diffusion and edge spread here, and the real image blur for wallpaper.
+export function glassOptics(theme) {
+  if (theme.material === "flat") return {haze:0, spread:0, shine:0};
+  const strength = theme.frost / LIMITS.frost[1];
+  const frosted = theme.material === "frost";
+  return {
+    haze: strength * (frosted ? 44 : 17),
+    spread: 5 + strength * (frosted ? 31 : 15),
+    shine: theme.gleam / 100,
+  };
+}
+
 const styles = {
   dawn: { opacity: 83, accent: "#2763cc", material: "frost", density: 58, frost: 20, radius: 16, base: "glass", iconRadius: 16 },
   coast: { opacity: 82, accent: "#77ebd8", material: "liquid", density: 46, frost: 22, radius: 22, base: "glass", iconRadius: 20 },

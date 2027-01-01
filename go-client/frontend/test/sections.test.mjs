@@ -35,6 +35,7 @@ test("persisted sort and hints remain understandable", () => {
   assert.ok(!validSort("unknown"));
   assert.match(smartHint(rows[1]), /10 次/);
   assert.match(smartHint(rows[3]), /尚未使用/);
+  assert.match(smartHint(rows[1],"en-US"),/Launched 10 times/);
 });
 
 test("recent order survives a settings reload without pulling pins into a separate group", () => {

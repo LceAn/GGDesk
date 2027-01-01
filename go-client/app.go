@@ -22,7 +22,7 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "2.0.0"
+const appVersion = "2.0.1"
 
 type App struct {
 	ctx          context.Context

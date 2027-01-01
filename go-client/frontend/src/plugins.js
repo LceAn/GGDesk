@@ -46,6 +46,10 @@ export const pluginAliases = {
   panels:["桌面格子","panels"], widgets:["桌面组件","桌面小组件","小组件","widgets"],
   ai:["智能分类","ai分类","ai"], corners:["鼠标边角","corners"],
   updates:["自动检查更新","自动更新","updates"],
+  calc:["计算器","换算","calculator","convert"], files:["文件搜索","everything","files"],
+  switcher:["切换窗口","切换应用","switcher"], command:["运行命令","command"],
+  web:["网页搜索","web search"], system:["系统命令","system actions"],
+  runas:["以其他用户身份运行","run as"], taskbar:["固定到任务栏","taskbar"],
 };
 const categories = { "桌面":"Desktop", "效率":"Productivity", "搜索":"Search", "系统":"System", "社区":"Community" };
 const permissions = {
@@ -103,9 +107,13 @@ export function pluginViewID(id) {
   return key ? "tool" : "extension";
 }
 
-const pageTools = new Set(["monitor","collections","archive","edge","portable","bookmarks","notes","clipboard","customize","insights","audio","language"]);
+const pageTools = new Set(["calc","runas","taskbar","monitor","collections","archive","edge","portable","bookmarks","notes","clipboard","customize","insights","audio","language"]);
 export function hasToolPage(id) {
   return pageTools.has(officialTool(id));
+}
+
+export function hasSidebarPage(id) {
+  return hasToolPage(id) || ["desktop","widgets","extension"].includes(pluginViewID(id));
 }
 
 const defaultPins = ["ggdesk.notes", "ggdesk.bookmarks", PANEL_PLUGIN, WIDGET_PLUGIN];
@@ -118,7 +126,7 @@ export function readPluginPins() {
 }
 export function pluginPin(state,info,esc) {
   const pinned = state.pluginPins?.has(info.id);
-  const label = state.lang === "en-US" ? (pinned ? "Unpin from sidebar" : "Pin to sidebar") : (pinned ? "从侧栏取消固定" : "固定到侧栏");
+  const label = state.lang === "en-US" ? (pinned ? "Unpin from top" : "Pin to top") : (pinned ? "取消置顶" : "在侧栏置顶");
   return `<button type="button" class="plugin-icon ext-pin" data-plugin-pin="${esc(info.id)}" aria-pressed="${Boolean(pinned)}" title="${label}" aria-label="${label}"><i data-lucide="${pinned ? "pin-off" : "pin"}"></i></button>`;
 }
 
@@ -143,8 +151,9 @@ export function filterPlugins(items, filter, query) {
   const terms = String(query || "").trim().toLowerCase().split(/\s+/);
   return (items || []).filter(({info,installed,enabled,issue}) => {
     const {group,name,summary} = describe(info);
-    if (filter === "installed" && !installed || filter === "enabled" && (!enabled || issue) ||
-        filter === "available" && installed && !issue || Object.hasOwn(categories,filter) && group !== filter) return false;
+    if (filter === "installed" && !installed || filter === "enabled" && (!installed || !enabled || issue) ||
+        filter === "disabled" && (!installed || enabled || issue) || filter === "available" && installed ||
+        Object.hasOwn(categories,filter) && group !== filter) return false;
     const text = [info.id, info.name, info.author, info.summary, name, summary, group, categories[group], ...(pluginAliases[officialTool(info.id)] || []), ...(info.titles || [])].join(" ").toLowerCase();
     return terms.every(term => text.includes(term));
   }).sort((a,b) => Number(Boolean(b.issue)) - Number(Boolean(a.issue)) || describe(a.info).rank - describe(b.info).rank);
@@ -209,19 +218,26 @@ function pluginRow(entry, state, esc) {
   const working = state.pluginBusy === info.id;
   const disabled = state.pluginBusy ? "disabled" : "";
   const install = issue ? t("修复","Repair") : offline ? t("安装","Install") : t("下载","Download");
-  const open = enabled && !issue && (hasToolPage(info.id) || pluginViewID(info.id) !== "tool");
-  const openTitle = t("打开","Open") + " " + name;
+  const open = installed && enabled && !issue;
+  const caption = {
+    web:t("添加搜索","Add search"), system:t("添加命令","Add actions"),
+    files:t("搜索","Search"), command:t("输入命令","Compose"), switcher:t("选窗口","Windows"),
+  }[officialTool(info.id)] || t("打开","Open");
+  const openTitle = caption + " " + name;
   const label = t("启用","Enable") + " " + name;
   const author = officialTool(info.id) ? t(group,categories[group]) : esc(info.author || info.id);
   return `<article class="ext-row" data-plugin-id="${id}" data-group="${group}" data-active="${Boolean(enabled && !issue)}" translate="no">
     <span class="ext-symbol" aria-hidden="true"><i data-lucide="${icon}"></i></span>
     <div class="ext-body">
-      <div class="ext-name">${open ? `<button type="button" data-plugin-page="${id}" title="${openTitle}" ${disabled}>${name}<i data-lucide="chevron-right"></i></button>` : `<strong>${name}</strong>`}
+      <div class="ext-name"><strong>${name}</strong>
         <span>${author}</span>
       </div>
       <p class="${issue ? 'plugin-error' : ''}">${esc(issue || (en ? summary : info.summary))}</p>
     </div>
     <div class="ext-actions">
+      ${open ? `<button type="button" class="ext-open" data-plugin-page="${id}" aria-label="${openTitle}" ${disabled}>${caption}<i data-lucide="chevron-right"></i></button>` : ""}
+      ${installed && !enabled && !issue ? `<button type="button" class="ext-enable" data-plugin-action="enable" aria-label="${label}" ${disabled}>${t("启用","Enable")}</button>` : ""}
+      ${open && hasSidebarPage(info.id) ? pluginPin(state,info,esc) : ""}
       ${update ? `<button data-plugin-action="update" class="plugin-icon" title="${t('更新至','Update to')} v${esc(update.version)}" ${disabled}><i data-lucide="cloud-download"></i></button>` : ""}
       ${info.version ? `<button data-plugin-action="details" class="plugin-icon" title="${t('功能与权限','Permissions')}" aria-label="${name} · ${t('详情','Details')}" ${disabled}><i data-lucide="info"></i></button>` : ""}
       ${installed ? `<button data-plugin-action="uninstall" class="plugin-icon danger-icon" title="${t('卸载','Uninstall')}" aria-label="${t('卸载','Uninstall')} ${name}" ${disabled}><i data-lucide="trash-2"></i></button>` : ""}
@@ -235,10 +251,21 @@ function pluginRow(entry, state, esc) {
 
 export function pluginRows(state,esc) {
   const group = filterPlugins(state.plugins, state.pluginGroup, "");
-  const entries = filterPlugins(group, state.pluginFilter, state.pluginQuery);
+  const scoped = filterPlugins(group, state.pluginFilter || "installed", state.pluginQuery);
+  const entries = filterPlugins(scoped, state.pluginStatus, "");
   if (entries.length) return entries.map(entry => pluginRow(entry,state,esc)).join("");
   if (state.pluginError) return "";
   const en = state.lang === "en-US";
+  const matches = state.pluginQuery?.trim() && filterPlugins(state.plugins, "all", state.pluginQuery);
+  if (matches?.length) {
+    const installed = matches.filter(item => item.installed).length;
+    const other = !installed && state.pluginFilter !== "available" ? "available"
+      : installed === matches.length && state.pluginFilter === "available" ? "installed" : "all";
+    const label = other === "installed" ? (en ? "Installed" : "已安装")
+      : other === "available" ? (en ? "Discover" : "发现插件") : (en ? "All results" : "全部结果");
+    return `<div class="plugin-empty"><i data-lucide="puzzle"></i>${en ? "No matches in this view" : "当前范围没有匹配的插件"}
+      <button type="button" class="ghost compact" data-plugin-scope="${other}">${label} (${matches.length})</button></div>`;
+  }
   return `<div class="plugin-empty"><i data-lucide="puzzle"></i>${!state.plugins ? (en ? "Loading…" : "正在读取插件…") : (en ? "No matching plugins" : "没有匹配的插件")}
     <button type="button" class="ghost compact" data-plugin-filter="all" data-clear-filter>${en ? "Show all" : "查看全部"}</button></div>`;
 }
@@ -247,7 +274,7 @@ export function pluginStorePage(state, esc) {
   const items = state.plugins || [];
   const en = state.lang === "en-US";
   const t = (zh,english) => en ? english : zh;
-  const filters = [["all",t("全部","All")],["enabled",t("已启用","Enabled")],["installed",t("已安装","Installed")],["available",t("未安装","Available")]];
+  const filters = [["installed",t("已安装","Installed")],["available",t("发现插件","Discover")],["all",t("全部","All")]];
   const byGroup = Object.entries(categories).filter(([key]) => key !== "社区" || items.some(({info}) => !officialTool(info.id)));
   const tip = t("从 GitHub 刷新插件目录","Refresh catalog from GitHub");
   return `<header class="plugin-head" translate="no">
@@ -255,25 +282,43 @@ export function pluginStorePage(state, esc) {
     <button class="ghost compact" data-plugin-action="import" ${state.pluginBusy ? "disabled" : ""}><i data-lucide="folder-input"></i>${t("导入插件","Import plugin")}</button>
     <button class="plugin-icon" data-plugin-action="refresh" aria-label="${tip}" title="${tip}" ${state.pluginBusy ? "disabled" : ""}><i data-lucide="refresh-cw"></i></button>
     </header>
-    <div class="ext-find-row" translate="no"><label class="ext-find"><i data-lucide="search"></i><input id="pluginSearch" type="search" value="${esc(state.pluginQuery || '')}" placeholder="${t('搜索插件或功能','Find plugins and features')}" aria-label="${t('搜索插件','Find plugins')}" autocomplete="off" spellcheck="false"></label>
-      <select id="pluginStatus" aria-label="${t('安装状态','Status')}">${filters.map(([value,label])=>`<option value="${value}" ${state.pluginFilter === value ? "selected" : ""}>${label} (${filterPlugins(items,value,"").length})</option>`).join("")}</select>
+    <div class="ext-find-row" translate="no">
+      <div class="plugin-scopes" role="group" aria-label="${t('安装状态','Status')}">
+        ${filters.map(([value,label])=>`<button type="button" data-plugin-scope="${value}" aria-pressed="${(state.pluginFilter || 'installed')===value}">
+          ${label}<span>${filterPlugins(items,value,"").length}</span></button>`).join("")}
+      </div>
+      <label class="ext-find"><i data-lucide="search"></i><input id="pluginSearch" type="search" value="${esc(state.pluginQuery || '')}" placeholder="${t('搜索插件或功能','Find plugins and features')}" aria-label="${t('搜索插件','Find plugins')}" autocomplete="off" spellcheck="false"></label>
     </div>
     <div class="plugin-filters" role="group" aria-label="${t('分类','Categories')}" translate="no">
       ${[["all","All"],...byGroup].map(([key,english])=>`<button data-plugin-filter="${key}" aria-pressed="${(state.pluginGroup || 'all')===key}">${t(key==="all"?"全部":key,english)}</button>`).join("")}
+      ${state.pluginFilter !== "available" ? `<select id="pluginStatus" aria-label="${t('启用状态','Activation')}">
+        ${[["all",t("全部状态","Any status")],["enabled",t("已启用","Enabled")],["disabled",t("已停用","Disabled")]].map(([key,label])=>
+          `<option value="${key}" ${state.pluginStatus===key ? 'selected' : ''}>${label}</option>`).join("")}
+      </select>` : ""}
     </div>
     ${state.pluginError ? `<p class="plugin-error" role="alert">${esc(state.pluginError)}</p>` : ""}
     <div class="ext-list">${pluginRows(state,esc)}</div>`;
 }
 
+const shortLabels = {
+  "zh-CN": {insights:"统计与智能排序", runas:"以其他用户运行"},
+  "en-US": {insights:"Usage & sort", runas:"Run as user", bookmarks:"Bookmarks", portable:"Rules & cache",
+    taskbar:"Taskbar pins", archive:"Archive", clipboard:"Clipboard", customize:"Icon & path", calc:"Calculator"},
+};
+
 export function pluginNav(state, esc) {
-  return (state.plugins || []).filter(({enabled,info,issue}) => enabled && !issue &&
-    (state.pluginPins?.has(info.id) || (state.view === pluginViewID(info.id) && state.pluginID === info.id)) &&
-    (hasToolPage(info.id) || ["desktop","widgets","extension"].includes(pluginViewID(info.id))))
-    .sort((a,b)=>describe(a.info).rank-describe(b.info).rank).map(({info}) => {
+  const pinned = id => Boolean(state.pluginPins?.has(id));
+  return (state.plugins || []).filter(({installed,enabled,info,issue}) => installed && enabled && !issue && hasSidebarPage(info.id))
+    .sort((a,b) => Number(pinned(b.info.id)) - Number(pinned(a.info.id)) || describe(a.info).rank - describe(b.info).rank)
+    .map(({info}) => {
       const active = state.pluginID === info.id && state.view === pluginViewID(info.id);
       const name = esc(pluginName(info,state.lang));
-      return `<button class="settings-tab plugin-tab ${active ? "active" : ""}" data-plugin-page="${esc(info.id)}" aria-current="${active ? "page" : "false"}">
-        <span class="settings-tab-icon" title="${name}"><i data-lucide="${pluginIcon(info.id)}"></i></span>
-        <span title="${name}">${name}</span></button>`;
+      const short = shortLabels[state.lang || "zh-CN"]?.[officialTool(info.id)] || name;
+      const top = pinned(info.id);
+      const title = top ? name + (state.lang === "en-US" ? " · Pinned" : " · 已置顶") : name;
+      return `<button class="settings-tab plugin-tab ${active ? "active" : ""}" data-plugin-page="${esc(info.id)}" aria-current="${active ? "page" : "false"}" title="${title}" aria-label="${name}">
+        <span class="settings-tab-icon" aria-hidden="true"><i data-lucide="${pluginIcon(info.id)}"></i></span>
+        ${top ? '<i class="plugin-pinned" data-lucide="pin"></i>' : ""}
+        <span>${short}</span></button>`;
     }).join("");
 }

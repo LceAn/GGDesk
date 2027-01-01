@@ -2,7 +2,7 @@
 #app.view-quick, .ht-preview {
   position: relative;
   isolation: isolate;
-  --paper: #f6f7fb;
+  --paper: #f4f8fc;
   --paper-ink: #211f22;
   --paper-shadow: 0 1px 1px #fff6;
   --bar: #fff;
@@ -13,14 +13,21 @@
   --tile-edge: #ffffff78;
   --tile-base: #ffffffe0;
   --tile-shadow: 0 3px 9px #1c32491a;
-  --hover: #20100715;
+  --hover: #1c394714;
   --well: #ffffff45;
-  --shine: var(--home-gleam,.88);
+  --shine: var(--home-gleam,.84);
+  --reflection: 255 255 255;
+  --refraction: 55 86 119;
+  --face: .38;
+  --roll: .24;
+  --spread: var(--home-spread,12px);
   --content-inset: var(--home-inset,8px);
   --head: 60px;
 }
 #app.view-quick[data-ink="light"], .ht-preview[data-ink="light"] {
   --paper: #16191e;
+  --reflection: 207 231 255;
+  --refraction: 1 9 22;
   --paper-ink: #fff;
   --paper-shadow: 0 1px 3px #03122299;
   --bar: #111821;
@@ -40,27 +47,32 @@
 #app.view-quick, .ht-preview {
   --material-color: color-mix(in srgb, var(--bar) var(--home-density), transparent);
   --material-blur: var(--home-frost);
-  --highlight: none;
-  background: var(--highlight), linear-gradient(var(--material-color), var(--material-color)), var(--paper);
+  background: var(--paper);
 }
-:is(#app.view-quick, .ht-preview)[data-material="liquid"] {
-  --highlight: linear-gradient(145deg,
-    rgb(255 255 255 / calc(var(--shine) * .36)), transparent 12% 84%,
-    rgb(255 255 255 / calc(var(--shine) * .12)));
+:is(#app.view-quick, .ht-preview)[data-material="frost"] {
+  --face: .32;
+  --roll: .34;
 }
 :is(#app.view-quick, .ht-preview)[data-material="flat"] {
   --material-color: transparent;
   --material-blur: 0px;
 }
 :is(#app.view-quick, .ht-preview)[data-home="solid"] {
-  background: var(--highlight), linear-gradient(var(--material-color),var(--material-color)), var(--home-color);
+  background: var(--home-color);
 }
 :is(#app.view-quick, .ht-preview)[data-home="glass"] {
-  --veil: color-mix(in srgb, var(--paper) calc(100% * var(--home-tint)), var(--underlay, transparent));
-  --mist: color-mix(in srgb, var(--paper) var(--home-haze), var(--veil));
-  background: var(--highlight), linear-gradient(var(--material-color),var(--material-color)), var(--mist);
+  --veil: color-mix(in srgb, var(--paper) calc(100% * var(--home-tint)), transparent);
+  background: color-mix(in srgb, var(--paper) var(--home-haze), var(--veil));
 }
-.ht-preview[data-home="glass"] { --underlay: var(--scene-bg); }
+/* An opaque settings workspace cannot sample DWM. A neutral reference
+   surface makes diffusion and tint legible in the small preview only. */
+#app .ht-preview[data-home="glass"]:not([data-material="flat"]) {
+  --reference: color-mix(in srgb,var(--scene-bg),#457297 46%);
+  --diffusion: color-mix(in srgb, var(--paper) var(--home-haze), var(--veil));
+  background:
+    linear-gradient(var(--diffusion),var(--diffusion)),
+    linear-gradient(126deg, var(--scene-bg), var(--reference) 56%, color-mix(in srgb,var(--reference),#80b0a1 25%));
+}
 :is(#app.view-quick, .ht-preview)[data-home="glass"][data-material="flat"] { background: var(--paper); }
 
 /* Wallpaper is opt-in. Image filtering happens behind the icons, over
@@ -72,12 +84,39 @@
   inset: 0;
   z-index: -1;
   opacity: var(--home-opacity);
-  background: var(--highlight), linear-gradient(var(--material-color),var(--material-color)),
-    var(--home-image) var(--home-position) / var(--home-size) var(--home-repeat);
+  background: var(--home-image) var(--home-position) / var(--home-size) var(--home-repeat);
   filter: blur(calc(var(--home-blur) + var(--material-blur))) saturate(var(--home-saturation));
 }
-:is(#app.view-quick, .ht-preview):is([data-fit="cover"], [data-fit="stretch"], [data-fit="tile"])::before {
+:is(#app.view-quick, .ht-preview):not([data-home="glass"],[data-home="solid"]):is([data-fit="cover"], [data-fit="stretch"], [data-fit="tile"])::before {
   inset: calc(-2 * (var(--home-blur) + var(--material-blur)));
+}
+/* Contact light sits flush against the window edge. It never changes the
+   content inset, catches clicks or blurs foreground icons. One pass per panel. */
+:is(#app.view-quick, .ht-preview):is([data-material="frost"],[data-material="liquid"])::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  --light: rgb(var(--reflection) / calc(var(--shine) * var(--face)));
+  --glint: rgb(var(--reflection) / calc(var(--shine) * .79));
+  --bend: rgb(var(--refraction) / calc(var(--shine) * var(--roll)));
+  --shade: rgb(var(--refraction) / calc(var(--shine) * .135));
+  background:
+    linear-gradient(106deg,var(--glint),transparent 52%,var(--light) 93%,var(--glint)) top / 100% 1px no-repeat,
+    linear-gradient(74deg,var(--light),transparent 51%,var(--glint)) bottom / 100% 1px no-repeat,
+    linear-gradient(154deg,var(--light),transparent 23% 67%,var(--shade) 98%),
+    linear-gradient(28deg,var(--shade),transparent 20% 73%,var(--light)),
+    linear-gradient(0deg,var(--shade) 0%,transparent calc(var(--spread) * 2.65)),
+    linear-gradient(95deg,var(--shade),transparent 8% 92%,var(--shade)),
+    linear-gradient(var(--material-color),var(--material-color));
+  box-shadow:
+    inset 1px 0 1px var(--glint), inset -1px 0 1px var(--light),
+    inset 0 3px 3px -2px var(--glint), inset 0 -4px 5px -4px var(--bend),
+    inset 0 calc(var(--spread) * .45) var(--spread) calc(var(--spread) * -.4) var(--light),
+    inset 0 calc(var(--spread) * -.53) var(--spread) calc(var(--spread) * -.56) var(--bend),
+    inset 0 0 var(--spread) -4px var(--shade);
 }
 #app.view-quick {
   border: 0;
@@ -146,6 +185,11 @@
   background: var(--hover);
   box-shadow: inset 0 0 0 1px #ffffff20;
   backdrop-filter: none;
+#app.view-quick:not([data-material="flat"]) .tile-lens {
+  background: linear-gradient(148deg, rgb(var(--reflection) / calc(var(--shine) * .34)),transparent 82%),var(--hover);
+  box-shadow: inset 0 1px 1px var(--bar-edge), inset 0 -1px 1px var(--tile-edge), 0 3px 9px #0d27440b;
+  backdrop-filter: saturate(1.2) blur(7px);
+}
 }
 #app.view-quick[data-shadow="true"] .launcher-result .app-icon { filter: drop-shadow(0 2px 2px #3221091c); }
 #app.view-quick[data-shadow="true"] .launcher-result:hover .app-icon { filter: drop-shadow(0 4px 5px #22130136); }
@@ -257,8 +301,9 @@
 }
 #app.view-quick[data-layout] .filter-chip.active, .ht-preview .ht-bar span:first-child {
   color: var(--paper-ink);
-  background: color-mix(in srgb, var(--bar) 67%,transparent);
-  box-shadow: inset 0 1px 0 var(--bar-edge), 0 1px 4px #25221a16;
+  background: linear-gradient(153deg, rgb(var(--reflection) / calc(var(--shine) * .23)), transparent 82%),
+    color-mix(in srgb, var(--bar) 61%,transparent);
+  box-shadow: inset 0 1px 1px var(--bar-edge), inset 0 -1px 1px var(--tile-edge), 0 2px 6px #182e4b10;
   font-weight: 600;
 }
 #app.view-quick .filter-chip.drop-hover { box-shadow: inset 0 0 0 2px var(--home-accent); }
@@ -344,7 +389,7 @@
   background: var(--well);
   box-shadow: inset 0 1px 3px #121e3010, 0 1px 0 var(--bar-edge);
   border: 1px solid color-mix(in srgb,var(--paper-ink) 14%, transparent);
-  backdrop-filter: none;
+  backdrop-filter: blur(10px) saturate(1.16);
 }
 #app.view-quick .launcher-search:focus-within { border-color: color-mix(in srgb,var(--home-accent) 65%,transparent); }
 #app.view-quick .launcher-search :is(input,.launcher-search-icon,.search-clear) { color: var(--paper-ink); box-shadow: none; background: none; font-size: 14px; }
@@ -384,6 +429,17 @@
 #app.view-quick[data-layout="minimal"] .titlebar { gap: 6px; padding: 0 9px; }
 #app.view-quick[data-layout="minimal"] .titlebar-btn { width: 30px; height: 30px; }
 #app.view-quick[data-layout="minimal"] .titlebar-right { gap: 0; }
+#app.view-quick[data-layout="minimal"]:not(.searching):has(.launcher-mark) {
+  --head:32px;
+  grid-template-rows:var(--head) minmax(0,1fr);
+}
+#app.view-quick[data-layout="minimal"]:not(.searching):has(.launcher-mark) .titlebar {
+  height:var(--head);
+  padding:0 10px;
+}
+#app.view-quick[data-layout="minimal"]:not(.searching) .titlebar-left:has(.launcher-mark) { display:flex; }
+#app.view-quick[data-layout="minimal"]:not(.searching) .titlebar-left > :not(.launcher-mark) { display:none; }
+#app.view-quick[data-layout="minimal"]:not(.searching) .launcher-mark { width:21px; height:21px; margin-left:4px; }
 #app.view-quick[data-theme-preview] .launcher-results { padding-bottom: 72px; }
 @media (max-width: 900px), (max-height: 620px) {
   #app.view-quick { --content-inset: calc(var(--home-inset,8px) * .75); --head: 52px; }
@@ -393,7 +449,7 @@
 }
 @media (max-width: 530px) {
   #app.view-quick .launcher-mark { width: 23px; height: 23px; margin: 0 1px; }
-  #app.view-quick:is(.keep-search,.searching) .launcher-mark { display: none; }
+  #app.view-quick:is(.keep-search,.searching) .titlebar { gap:5px; padding:0 6px; }
   #app.view-quick.keep-search[data-layout="top"] .compact-categories span { display: none; }
   #app.view-quick.keep-search[data-layout="top"] .compact-categories { padding: 0 7px; gap: 3px; }
   #app.view-quick[data-layout="minimal"].searching #toggleTheme,
@@ -418,7 +474,17 @@
 .ht-preview[data-layout="top"] .ht-bar span { padding: 3px 5px; }
 .ht-preview[data-layout="top"] .ht-bar svg { margin-right: 0; }
 .ht-preview .ht-top svg { filter: none; }
+.ht-preview .ht-top .ht-mark { width:15px; height:15px; }
+.ht-preview[data-logo="false"] .ht-mark { display:none; }
+.ht-preview[data-layout="top"][data-logo="true"]:not(:has(.ht-search)) .ht-bar { margin-left:67px; }
+.ht-preview[data-layout="minimal"][data-logo="true"] .ht-top { display:flex; margin-bottom:0; }
+.ht-preview[data-layout="minimal"] .ht-top > :not(.ht-mark) { display:none; }
+.ht-preview[data-layout="minimal"] .ht-grid { padding-top:6px; }
 .ht-preview .ht-tile small { text-shadow: var(--paper-shadow); }
 @media (prefers-reduced-transparency: reduce) {
-  :is(#app.view-quick, .ht-preview)[data-home="glass"] { background: var(--bar); }
+  :is(#app.view-quick, #app .ht-preview)[data-home="glass"]:not([data-material="flat"]) { background: var(--bar); }
+  :is(#app.view-quick, .ht-preview)[data-home="glass"]::before,
+  :is(#app.view-quick, .ht-preview)[data-home="glass"]::after { content: none; }
+  #app.view-quick:not([data-material="flat"]) .tile-lens,
+  #app.view-quick:is(.searching,.keep-search) .launcher-search { backdrop-filter: none; }
 }
