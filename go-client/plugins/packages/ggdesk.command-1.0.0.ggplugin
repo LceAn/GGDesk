@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "ggdesk.command",
+  "version": "1.0.0",
+  "name": "运行命令",
+  "author": "GGDesk",
+  "summary": "在搜索框提交命令，由 Windows 命令提示符执行。",
+  "tool": "command",
+  "features": [
+    "运行命令"
+  ]
+}

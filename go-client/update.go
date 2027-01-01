@@ -145,7 +145,11 @@ func executableDir() string {
 }
 
 func httpLatestRelease(url string) (*githubRelease, error) {
-	request, err := http.NewRequest(http.MethodGet, url, nil)
+	return latestReleaseWithContext(context.Background(), url)
+}
+
+func latestReleaseWithContext(ctx context.Context, url string) (*githubRelease, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +297,7 @@ func updateInfoFor(release *githubRelease, now time.Time) UpdateInfo {
 // GetUpdateState 报告现在的版本、有没有下载好还没装的新版本、开着没有自动检查。
 func (a *App) GetUpdateState() UpdateState {
 	bundle, err := a.currentSettings()
-	auto := err != nil || bundle.Settings[settingUpdateCheck] != "false"
+	auto := a.pluginActive("ggdesk.updates") && err == nil && bundle.Settings[settingUpdateCheck] != "false"
 	return UpdateState{Current: appVersion, Staged: a.stagedUpdate() != nil, AutoCheck: auto}
 }
 
@@ -330,17 +334,36 @@ func autoUpdateDue(values map[string]string, now time.Time) bool {
 	return now.Sub(time.Unix(last, 0)) >= updateCheckInterval
 }
 
-// updateCheckLoop 在后台隔一阵子看一眼有没有新版本：启动一会儿后开始，之后每小时看一次要不要问 GitHub。
-// 发现新版本只推一个事件给界面（界面上提示一句），不会自己下载、自己装。
-func (a *App) updateCheckLoop() {
-	time.Sleep(updateStarterDelay)
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
+// The manual updater stays available even when no background plugin is installed.
+func (a *App) syncUpdateChecks(closing bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.updatesClosed = a.updatesClosed || closing
+	if a.stopUpdates != nil {
+		a.stopUpdates()
+		a.stopUpdates = nil
+	}
+	if a.updatesClosed || a.ctx == nil || !a.extensionEnabled("ggdesk.updates") {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.stopUpdates = cancel
+	go a.updateCheckLoop(ctx)
+}
+
+func (a *App) updateCheckLoop(ctx context.Context) {
+	timer := time.NewTimer(updateStarterDelay)
+	defer timer.Stop()
 	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 		bundle, err := a.currentSettings()
 		if err == nil && autoUpdateDue(bundle.Settings, time.Now()) {
-			release, err := fetchLatestRelease(updateReleaseURL)
-			if err == nil {
+			release, err := latestReleaseWithContext(ctx, updateReleaseURL)
+			if err == nil && ctx.Err() == nil && a.extensionEnabled("ggdesk.updates") {
 				now := time.Now()
 				noteUpdateChecked(a, now)
 				info := updateInfoFor(release, now)
@@ -352,7 +375,7 @@ func (a *App) updateCheckLoop() {
 				}
 			}
 		}
-		<-ticker.C
+		timer.Reset(time.Hour)
 	}
 }
 

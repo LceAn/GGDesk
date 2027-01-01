@@ -78,12 +78,15 @@ func TestSwitchToWindowChecksTheWindow(t *testing.T) {
 // 真的切过去：本进程那扇可见窗口可以被叫到前台（和「已运行则切到窗口」的测试走同一条路）。
 func TestSwitchToWindowActivatesVisibleWindow(t *testing.T) {
 	window := createTestWindow(t, "GGDesk 切换窗口激活测试", true)
+	before, _, _ := procGetForegroundWindow.Call()
 	procShowWindow.Call(window, swMinimizeForTest)
 	if iconic, _, _ := procIsIconic.Call(window); iconic == 0 {
 		t.Skip("最小化没有生效（会话里没有可交互的桌面？）")
 	}
 	if err := switchToWindow(int64(window)); err != nil {
-		t.Fatalf("switchToWindow: %v", err)
+		after, _, _ := procGetForegroundWindow.Call()
+		iconic, _, _ := procIsIconic.Call(window)
+		t.Fatalf("switchToWindow: %v (window=%x, before=%x, after=%x, minimized=%d)", err, window, before, after, iconic)
 	}
 	if iconic, _, _ := procIsIconic.Call(window); iconic != 0 {
 		t.Fatal("窗口还最小化着")

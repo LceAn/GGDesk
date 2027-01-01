@@ -206,6 +206,8 @@ func TestHarnessServe(t *testing.T) {
 	// 照 startup 的顺序来，只是不注册热键、不放托盘图标、不看鼠标边角：这里只验界面和后端。
 	app := NewApp()
 	app.hotkey, app.tray = nil, nil
+	// The HTTP test bridge must never change native desktop visibility.
+	app.migration = testDesktopAt(filepath.Join(sandbox, "Desktop"))
 	if err := app.ensureDB(); err != nil {
 		t.Fatalf("打开沙箱数据库失败：%v", err)
 	}
@@ -213,13 +215,16 @@ func TestHarnessServe(t *testing.T) {
 		t.Fatalf("数据库不在沙箱里：%s", app.dbPath)
 	}
 	events := &harnessEvents{}
+	app.scanEvent = events.emit
 	app.fence.saveSetting = app.saveSettingValue
 	app.fence.progress = func(stage string, done, total int) {
 		events.emit(fenceProgressEvent, fenceProgress{Stage: stage, Done: done, Total: total})
 	}
 	// 联调台不经过 Wails 事件：取到天气时直接进事件队列（和正式版里 a.emitWeather 发的 widgets:weather 一样）。
 	app.fence.onWeather = func(snapshot WeatherSnapshot) { events.emit(weatherEvent, snapshot) }
-	app.fence.start()
+	if err := app.startDesktopPlugins(); err != nil {
+		t.Fatalf("打开沙箱插件目录失败：%v", err)
+	}
 	defer app.fence.shutdown()
 	// 「查看桌面」在联调台里只是走个过场：真去按「显示桌面」会把用户正开着的窗口全收起来。
 	revealDesktop = func() error { return nil }
@@ -231,7 +236,11 @@ func TestHarnessServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: newHarnessMux(app, distDir, events, func() { once.Do(func() { close(done) }) })}
+	mux := newHarnessMux(app, distDir, events, func() { once.Do(func() { close(done) }) })
+	server := &http.Server{
+		Handler:           harnessLocalOnly(listener.Addr().String(), mux),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	go func() { _ = server.Serve(listener) }()
 	fmt.Printf("HARNESS_URL=http://127.0.0.1:%s/ (root %s)\n", port, sandbox)
 
@@ -243,6 +252,41 @@ func TestHarnessServe(t *testing.T) {
 	shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdown)
+}
+
+// The browser fixture is not a remote control for the host session. Only
+// expose explicitly selected actions, even when new Wails methods are added.
+func harnessLocalOnly(host string, next http.Handler) http.Handler {
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+host) {
+			http.Error(w, "invalid origin", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/call" {
+			switch r.URL.Query().Get("m") {
+			case "GetOverview", "GetCategories", "GetCategoryCounts", "GetSettingsBundle", "SaveSettingsBundle",
+				"GetDesktopIconsVisible", "SetDesktopIconsVisible", "GetDesktopMigrationState", "PreviewDesktopMigration",
+				"MigrateDesktopWithVisibility", "MigrateDesktop", "RestoreDesktopMigration", "RefreshDesktopIcons",
+				"GetDesktopFenceState", "GetDesktopWidgetSettings", "GetHotCornerSettings", "GetUpdateState",
+				"ListPlugins", "ManagePlugin", "GetSystemTheme", "LoadHomeWallpaper", "GetAutoStart", "HotkeysPaused",
+				"ListShortcuts", "ListWebSearches", "SystemCommands", "GetIconBase64", "ListShortcutStyles",
+				"ShortcutIconOverride", "GetShortcutTarget", "CheckShortcutTarget", "UsageSummary", "GetDataStats",
+				"ListBackups", "GetAISettings", "GetAIClassifyOptions", "SaveAIClassifyOptions", "ClearAIClassifyCache",
+				"ListBookmarks", "SearchBookmarks", "ImportBookmarks", "SaveBookmark", "DeleteBookmark", "ClearBookmarks",
+				"ListNotes", "SaveNote", "DeleteNote", "SearchTaggedShortcuts", "ListShortcutArchives",
+				"GetPortableRulesSummary", "GetPortableIconCacheStats", "ScanLibraryMatches", "ResolveOutputPath", "GetEdgeBarSettings",
+				"GetSystemMetrics", "ListShortcutCollections", "UpdateShortcutTags", "SaveCollectionTag", "DeleteCollectionTag":
+			case "SetLauncherCorners", "SetCompactPanel", "SetWindowTheme", "SetAlwaysOnTop", "LogFrontend", "PauseHotkeys":
+				writeHarnessJSON(w, map[string]any{"ok": true, "data": nil})
+				return
+			default:
+				writeHarnessJSON(w, map[string]any{"ok": false, "error": "联调模式未开启此操作：" + r.URL.Query().Get("m")})
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+		}
+		next.ServeHTTP(w, r)
+	}))
 }
 
 // harnessCall 按 Wails 的调用约定调一个绑定方法：参数是 JSON 数组（结构体参数是一个对象，多个基本类型参数是多个元素），

@@ -64,11 +64,13 @@ func TestScanCustomAppliesProvidedSets(t *testing.T) {
 	}
 	collect := func(blocklist, ignored map[string]bool) []string {
 		names := []string{}
-		app := &App{}
-		app.scanCustom(root, blocklist, ignored, map[string]bool{}, nil, rules, func(result ScanResult) bool {
+		run := &scanRun{app: &App{}, blocklist: blocklist, ignored: ignored, rules: rules, extensions: parseTargetExtensions(rules["target_extensions"])}
+		if err := run.scanCustom(root); err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range run.results {
 			names = append(names, result.Name)
-			return true
-		}, func(phase, current string) {})
+		}
 		return names
 	}
 

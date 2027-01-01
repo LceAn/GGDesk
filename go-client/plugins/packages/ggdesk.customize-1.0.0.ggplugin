@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.customize",
+  "version": "1.0.0",
+  "name": "快捷方式增强",
+  "author": "GGDesk",
+  "summary": "为单个快捷方式替换图标、指定工作目录，也可显示来源标记。",
+  "tool": "customize",
+  "features": [
+    "自定义图标",
+    "工作目录",
+    "来源标记"
+  ]
+}

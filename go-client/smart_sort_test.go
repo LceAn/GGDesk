@@ -10,6 +10,7 @@ import (
 
 func TestSmartBalancesRecencyFrequencyAndPins(t *testing.T) {
 	a := newShortcutFixture(t)
+	a.plugins = offlineTools(t, t.TempDir())
 	for i, name := range []string{"A stale", "B unused", "C today", "D regular", "Z pinned", "E hidden", "F other"} {
 		insertShortcut(t, a, int64(i+1), name, "x.exe", "custom", i)
 	}
@@ -47,6 +48,7 @@ func TestSmartBalancesRecencyFrequencyAndPins(t *testing.T) {
 
 func TestSmartPrefersExactTermsOverPopularMetadata(t *testing.T) {
 	a := newShortcutFixture(t)
+	a.plugins = offlineTools(t, t.TempDir())
 	for i, name := range []string{"Archive", "Dev Tool", "Code Studio", "Code", "Other", "Codex", "Visual Studio Code"} {
 		insertShortcut(t, a, int64(i+1), name, "none.exe", "custom", i)
 	}
@@ -71,6 +73,7 @@ func TestSmartPrefersExactTermsOverPopularMetadata(t *testing.T) {
 
 func TestSmartSupportsPinyinAndLiteralPunctuation(t *testing.T) {
 	a := newShortcutFixture(t)
+	a.plugins = offlineTools(t, t.TempDir())
 	insertShortcut(t, a, 1, "微信", "local.exe", "custom", 1)
 	insertShortcut(t, a, 2, "A folder", "wx.exe", "custom", 2)
 	insertShortcut(t, a, 3, "100% complete", "local.exe", "custom", 3)

@@ -216,6 +216,23 @@ func TestPlaceWidgetsBottomCorners(t *testing.T) {
 	}
 }
 
+func TestPlaceWidgetsWrapDoesNotOverlap(t *testing.T) {
+	for _, corner := range []string{"bottom-left", "bottom-right"} {
+		grid := FenceGrid{SpacingX: 76, SpacingY: 84, Width: 5 * 76, Height: 10 * 84}
+		placed := placeWidgets(widgetKinds, corner, grid, nil, nil)
+		if len(placed) != len(widgetKinds) {
+			t.Fatalf("%s: %+v", corner, placed)
+		}
+		for i, a := range placed {
+			for _, b := range placed[:i] {
+				if fenceRectsOverlap(a.X, a.Y, a.W, a.H, b.X, b.Y, b.W, b.H) {
+					t.Errorf("%s: %s overlaps %s", corner, a.Kind, b.Kind)
+				}
+			}
+		}
+	}
+}
+
 // 图标占着的地方不能用：左下角被图标占了，小组件只能另找地方（或者摆不下）。
 func TestPlaceWidgetsAvoidsIconsAndBoxes(t *testing.T) {
 	grid := FenceGrid{SpacingX: 76, SpacingY: 84, OriginX: 22, OriginY: 2, Width: 1920, Height: 1040}

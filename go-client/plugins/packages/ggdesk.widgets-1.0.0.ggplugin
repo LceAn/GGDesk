@@ -1,0 +1,30 @@
+{
+  "api": 1,
+  "id": "ggdesk.widgets",
+  "version": "1.0.0",
+  "name": "桌面小组件",
+  "author": "GGDesk",
+  "summary": "在桌面查看时间、农历、节日、天气和已连接蓝牙设备的电量。",
+  "tiles": [
+    {
+      "id": "clock",
+      "title": "时钟",
+      "type": "clock"
+    },
+    {
+      "id": "calendar",
+      "title": "万年历",
+      "type": "calendar"
+    },
+    {
+      "id": "weather",
+      "title": "天气",
+      "type": "weather"
+    },
+    {
+      "id": "bluetooth",
+      "title": "蓝牙电量",
+      "type": "bluetooth"
+    }
+  ]
+}

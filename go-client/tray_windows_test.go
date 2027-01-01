@@ -100,7 +100,7 @@ func trayMenuItems(menu uintptr) []string {
 }
 
 // TestTrayMenuListsShowPauseSettingsExit 托盘菜单的条目和顺序；「暂停全部热键」在停着的时候打勾；
-// 没接上暂停 / 桌面格子 / 设置的回调时就不出对应的那几项。
+// 没接上暂停 / 插件 / 设置的回调时就不出对应的那几项。
 func TestTrayMenuListsShowPauseSettingsExit(t *testing.T) {
 	paused := false
 	tray := &trayService{
@@ -113,7 +113,7 @@ func TestTrayMenuListsShowPauseSettingsExit(t *testing.T) {
 	if menu == 0 {
 		t.Fatal("CreatePopupMenu 失败")
 	}
-	want := []string{"显示主窗口", "暂停全部热键", "桌面格子", "设置", "-", "退出 GGDesk"}
+	want := []string{"显示主窗口", "暂停全部热键", "插件", "设置", "-", "退出 GGDesk"}
 	if got := trayMenuItems(menu); !slices.Equal(got, want) {
 		t.Fatalf("menu = %v, want %v", got, want)
 	}
@@ -121,7 +121,7 @@ func TestTrayMenuListsShowPauseSettingsExit(t *testing.T) {
 
 	paused = true
 	menu = tray.buildTrayMenu()
-	want = []string{"显示主窗口", "*暂停全部热键", "桌面格子", "设置", "-", "退出 GGDesk"}
+	want = []string{"显示主窗口", "*暂停全部热键", "插件", "设置", "-", "退出 GGDesk"}
 	if got := trayMenuItems(menu); !slices.Equal(got, want) {
 		t.Fatalf("paused menu = %v, want %v", got, want)
 	}

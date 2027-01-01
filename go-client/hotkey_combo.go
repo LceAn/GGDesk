@@ -26,7 +26,26 @@ var errHotkeyNotRunning = errors.New("热键服务尚未启动")
 // Shortcuts 是各个快捷方式自己的启动热键（快捷方式 id → 组合键），值为空或不在表里表示没有。
 type hotkeyState struct {
 	Global    string
+	Hide      string
+	Search    string
 	Shortcuts map[int64]string
+}
+
+// 三个动作与快捷方式共用同一条注册线程和暂停租约。
+var panelKeySettings = [...]string{"hotkey", "hotkey_hide", "hotkey_search"}
+var panelKeyLabels = [...]string{"唤出 / 收起面板", "收起面板", "唤出搜索"}
+
+func (h hotkeyState) panel() [3]string {
+	return [3]string{h.Global, h.Hide, h.Search}
+}
+
+func desiredPanelKeys(settings map[string]string) hotkeyState {
+	h := hotkeyState{Global: desiredGlobalHotkey(settings)}
+	if h.Global != "" {
+		h.Hide = strings.TrimSpace(settings["hotkey_hide"])
+		h.Search = strings.TrimSpace(settings["hotkey_search"])
+	}
+	return h
 }
 
 // hotkeyFailures 是一次切换里没切成的项：没列在表里的项都已经切好。
@@ -66,12 +85,21 @@ func parseHotkey(value string) (uint32, uint32, error) {
 		switch part {
 		case "ctrl", "control":
 			mods |= hotkeyModControl
+			continue
 		case "alt":
 			mods |= hotkeyModAlt
+			continue
 		case "shift":
 			mods |= hotkeyModShift
+			continue
 		case "win", "meta", "super":
 			mods |= hotkeyModWin
+			continue
+		}
+		if vk != 0 {
+			return 0, 0, errors.New("热键只能包含一个主键")
+		}
+		switch part {
 		case "space":
 			vk = 0x20
 		case "enter", "return":

@@ -49,19 +49,32 @@ type desktopIconView interface {
 }
 
 type desktopFenceService struct {
-	mu        sync.Mutex
-	enabled   bool
-	columns   int
-	specs     []FenceBoxSpec
-	counts    []int
-	lastError string
-	polling   bool
-	stopPoll  chan struct{}
-	lastKey   string
+	mu            sync.Mutex
+	refreshMu     sync.Mutex
+	panelMu       sync.Mutex
+	panels        DesktopPanelSettings
+	displayed     []FenceWidget
+	closed        bool
+	listShortcuts func(string) ([]panelItem, error)
+	loadTileIcon  func(panelItem) string
+	openItem      func(panelItem)
+	onPosition    func(string, int, int)
+	enabled       bool
+	columns       int
+	specs         []FenceBoxSpec
+	counts        []int
+	lastError     string
+	stopPoll      chan struct{}
+	lastKey       string
 
-	// widgets 是桌面小组件的设置（时钟 / 万年历 / 天气、位置、城市）。weatherLoop 是在跑天气刷新时的停止通道。
-	widgets     DesktopWidgetSettings
-	weatherLoop chan struct{}
+	// widgets 是桌面小组件的设置（显示开关、位置、城市）。weatherLoop 是在跑天气刷新时的停止通道。
+	widgets       DesktopWidgetSettings
+	weatherLoop   chan struct{}
+	bluetooth     *BluetoothSnapshot
+	bluetoothAt   time.Time
+	bluetoothMu   sync.Mutex
+	readBluetooth func() ([]BluetoothDevice, error)
+	onBluetooth   func(BluetoothSnapshot)
 	// onWeather 取到新天气（或取失败但有旧数据）时通知界面；启动时由 App 接上事件。
 	onWeather func(WeatherSnapshot)
 	// layerShown 报告图层此刻是不是显示着（测试里可以省掉）。
@@ -102,11 +115,12 @@ func newDesktopFenceService() *desktopFenceService {
 			}
 			return ini["Settings"][key]
 		},
-		saveSetting: nil, // 启动时由 App 接上（saveSettingValue 是 App 的方法）
-		backupFile:  filepath.Join(dataDir(), desktopLayoutBackup),
-		isDark:      func() bool { value, err := readThemeValue(themeAppsValue); return err == nil && value == 0 },
-		now:         time.Now,
-		widgets:     defaultDesktopWidgetSettings(),
+		saveSetting:   nil, // 启动时由 App 接上（saveSettingValue 是 App 的方法）
+		backupFile:    filepath.Join(dataDir(), desktopLayoutBackup),
+		isDark:        func() bool { value, err := readThemeValue(themeAppsValue); return err == nil && value == 0 },
+		now:           time.Now,
+		widgets:       defaultDesktopWidgetSettings(),
+		readBluetooth: readBluetoothDevices,
 	}
 	// 系统切换了深浅色：图层可能还画着旧颜色；把 lastKey 清掉，下一次刷新照着新颜色重画。图层没开着也没关系。
 	s.onSystemTheme = func() {
@@ -121,17 +135,36 @@ func newDesktopFenceService() *desktopFenceService {
 // start 读配置；上次开着格子的话把图层起起来并照上次排好的格子画上。
 func (s *desktopFenceService) start() {
 	s.mu.Lock()
-	s.enabled = s.loadSetting(settingFenceEnabled) == "true"
+	registry := s.panels.registry
+	s.enabled = (registry == nil || registry.panels) && s.loadSetting(settingFenceEnabled) == "true"
 	s.columns = normalizeFenceColumns(parseFenceColumns(s.loadSetting(settingFenceColumns), defaultFenceColumnsInt))
 	s.specs = parseFenceBoxSpecs(s.loadSetting(settingFenceBoxes))
-	s.widgets = s.parseWidgetSettings()
+	if registry != nil && !registry.panels {
+		s.specs = nil
+	}
+	s.widgets = registry.allowWidgets(s.parseWidgetSettings())
+	s.bluetooth = nil
+	s.panels = parseDesktopPanels(s.loadSetting(settingDesktopPanels))
+	s.panels.registry = registry
+	weather := s.widgets.Weather
+	hasLayout := s.enabled && len(s.specs) > 0
+	s.lastKey = ""
+	s.lastError = ""
+	s.displayed = nil
 	s.mu.Unlock()
-	s.startWeatherLoop()
-	if !s.isEnabled() && len(s.widgetsSettings().enabledKinds()) == 0 {
+	if weather {
+		s.startWeatherLoop()
+	} else {
+		s.stopWeatherLoop()
+	}
+	if !hasLayout && !s.hasTiles() {
+		s.stopPolling()
+		s.stopLayer()
 		return
 	}
 	s.startLayer()
-	go s.refreshLoop()
+	s.startPolling()
+	go s.refresh()
 }
 
 // startWeatherLoop 起后台的天气刷新（隔 5 分钟看一眼）；起了就不重复起。
@@ -163,15 +196,24 @@ func (s *desktopFenceService) stopWeatherLoop() {
 
 // shutdown 收图层、停轮询。
 func (s *desktopFenceService) shutdown() {
+	s.panelMu.Lock()
+	defer s.panelMu.Unlock()
 	s.mu.Lock()
-	s.polling = false
+	s.closed = true
+	s.bluetooth = nil
+	s.mu.Unlock()
+	s.stopPolling()
+	s.stopWeatherLoop()
+	s.stopLayer()
+}
+
+func (s *desktopFenceService) stopPolling() {
+	s.mu.Lock()
 	if s.stopPoll != nil {
 		close(s.stopPoll)
 		s.stopPoll = nil
 	}
 	s.mu.Unlock()
-	s.stopWeatherLoop()
-	s.stopLayer()
 }
 
 func parseFenceColumns(text string, fallback int) int {
@@ -188,27 +230,27 @@ func (s *desktopFenceService) isEnabled() bool {
 	return s.enabled
 }
 
-// refreshLoop 启用期间每隔几秒对一遍：哪个格子里现在有几个图标、桌面大小变没变、深浅色变没变。
-func (s *desktopFenceService) refreshLoop() {
+// 先登记停止通道，再启动定时刷新，避免快速开关时留下重复轮询。首次绘制由调用方负责。
+func (s *desktopFenceService) startPolling() {
 	s.mu.Lock()
-	if s.polling {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.stopPoll != nil {
 		return
 	}
-	s.polling = true
 	stop := make(chan struct{})
 	s.stopPoll = stop
-	s.mu.Unlock()
-	ticker := time.NewTicker(fencePollInterval)
-	defer ticker.Stop()
-	for {
-		s.refresh()
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
+	go func() {
+		ticker := time.NewTicker(fencePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				s.refresh()
+			}
 		}
-	}
+	}()
 }
 
 // refresh 读一遍桌面，按记下的格子位置把格子画上；和上次画的一样就不动。
@@ -234,13 +276,19 @@ func (s *desktopFenceService) setLastError(err error) {
 }
 
 func (s *desktopFenceService) refreshWith(view desktopIconView) error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	enabled, specs, settings := s.enabled, s.specs, s.widgets
+	panels := s.panels
 	s.mu.Unlock()
 	settings = settings.normalize()
 	layoutWanted := enabled && len(specs) > 0
-	widgetKinds := settings.enabledKinds()
-	if !layoutWanted && len(widgetKinds) == 0 {
+	if !layoutWanted && len(settings.enabledKinds()) == 0 && len(panels.kinds()) == 0 {
 		// 格子和小组件都没开：让图层藏起来（图层本来就没显示着就不必发）。
 		s.mu.Lock()
 		changed := s.lastKey != ""
@@ -265,37 +313,49 @@ func (s *desktopFenceService) refreshWith(view desktopIconView) error {
 		s.counts = counts
 		s.mu.Unlock()
 	}
-	// 小组件摆在桌面空着的地方（图标和格子框都避开）；和格子的图层同一张画布。
-	var widgets []FenceWidget
+	widgets := panels.arrange(settings, grid, icons, boxes)
+	items, issues := s.panelContents(panels)
+	compactPanelTiles(widgets, items, panels, grid)
 	var weather *WeatherSnapshot
-	if len(widgetKinds) > 0 {
-		widgets = placeWidgets(widgetKinds, settings.Position, grid, icons, boxes)
-		if settings.Weather {
-			weather = weatherCache.current(settings)
-		}
+	if settings.Weather {
+		weather = weatherCache.current(settings)
 	}
 	dark := s.isDark()
 	now := s.now()
-	// 内容键不含时刻：时钟走字由图层线程按钟点自己重画（tickWidgets），这里只在格子、小组件、天气变了时才给图层发请求。
-	key := fmt.Sprintf("%v|%v|%v|%v|%v", boxes, widgets, dark, grid, weather)
+	var bluetooth *BluetoothSnapshot
+	if settings.Bluetooth {
+		bluetooth = s.currentBluetooth()
+	}
+	// 内容键不含时刻，只在格子或小组件内容改变时给图层发请求。
+	key := fmt.Sprintf("%v|%v|%v|%v|%v|%#v|%v|%v", boxes, widgets, dark, grid, weather, bluetooth, items, issues)
 	if len(boxes) == 0 && len(widgets) == 0 {
 		key = ""
 	}
 	s.mu.Lock()
 	unchanged := key == s.lastKey
-	s.lastKey = key
 	shownCheck := s.layerShown
 	s.mu.Unlock()
-	if unchanged {
+	if unchanged && (key == "" || shownCheck == nil || shownCheck()) {
 		return nil
 	}
 	if key == "" {
 		// 都关了 / 都没有：让图层藏起来。图层本来就没在桌上画着就不必发。
 		if shownCheck == nil || !shownCheck() {
+			s.mu.Lock()
+			s.lastKey = ""
+			s.mu.Unlock()
 			return nil
 		}
 	}
-	return s.showLayer(fenceLayerRequest{boxes: boxes, widgets: widgets, dark: dark, scale: fenceScale(grid), weather: weather, now: now})
+	err = s.showLayer(fenceLayerRequest{boxes: boxes, widgets: widgets, dark: dark, scale: fenceScale(grid), weather: weather, bluetooth: bluetooth, now: now,
+		grid: grid, items: items, issues: issues, open: s.openItem, move: s.rememberTile, icon: s.loadTileIcon})
+	if err == nil {
+		s.mu.Lock()
+		s.lastKey = key
+		s.displayed = widgets
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // fenceGridFor 量出桌面的网格：格子大小、第一个格子的位置、可以摆放的范围（底边要给任务栏让出来）。
@@ -365,8 +425,15 @@ func (s *desktopFenceService) state() DesktopFenceState {
 	s.mu.Lock()
 	state := DesktopFenceState{Supported: true, Enabled: s.enabled, Columns: s.columns, HasLayout: len(s.specs) > 0,
 		Kinds: map[string]int{}, Boxes: []FenceBox{}, Icons: []DesktopIcon{}, Plan: []FenceBox{}, Error: s.lastError}
+	state.Panels = s.panels
+	state.WidgetSettings = s.widgets.normalize()
 	s.lastError = ""
 	s.mu.Unlock()
+	items, issues := s.panelContents(state.Panels)
+	state.PanelCounts, state.PanelErrors = map[string]int{}, issues
+	for _, kind := range state.Panels.kinds() {
+		state.PanelCounts[kind] = len(items[kind])
+	}
 	if savedAt, ok := readDesktopLayoutBackupTime(s.backupFile); ok {
 		state.HasBackup, state.BackupAt = true, savedAt
 	}
@@ -383,7 +450,9 @@ func (s *desktopFenceService) state() DesktopFenceState {
 		return state
 	}
 	state.IconCount = len(icons)
-	classifyDesktopIcons(icons, desktopIconKinds(desktopDirs()))
+	if state.Panels.registry == nil || state.Panels.registry.panels {
+		classifyDesktopIcons(icons, desktopIconKinds(desktopDirs()))
+	}
 	for _, icon := range icons {
 		state.Kinds[icon.Kind] += 1
 	}
@@ -393,18 +462,39 @@ func (s *desktopFenceService) state() DesktopFenceState {
 	s.mu.Lock()
 	specs, columns := s.specs, s.columns
 	s.mu.Unlock()
+	var visibleBoxes []FenceBox
 	if len(specs) > 0 {
 		state.Boxes = fenceBoxesFor(specs, state.Grid, countFenceIcons(specs, icons, state.Grid))
 		state.Stray = countFenceStrays(specs, icons, state.Grid)
-	} else if state.IconCount > 0 && !state.AutoArrange {
-		// 还没整理过：先把「整理之后会是什么样」排出来给界面画预览，图标一个都不挪。
-		state.Plan = layoutDesktopFences(icons, state.Grid, columns).Boxes
+		if state.Enabled {
+			visibleBoxes = state.Boxes
+		}
 	}
-	// 小组件：摆在哪一格、天气数据是什么，一并给界面画缩略图。
-	state.Widgets = s.widgetsState(state.Grid, icons, state.Boxes).Widgets
-	state.WidgetSettings = s.widgetsSettings()
+	state.Widgets = state.Panels.arrange(state.WidgetSettings, state.Grid, icons, visibleBoxes)
+	compactPanelTiles(state.Widgets, items, state.Panels, state.Grid)
+	if state.WidgetSettings.Bluetooth {
+		state.WidgetBluetooth = s.currentBluetooth()
+	}
 	if state.WidgetSettings.Weather {
 		state.WidgetWeather = weatherCache.current(state.WidgetSettings)
+	}
+	if (state.Panels.registry == nil || state.Panels.registry.panels) && len(specs) == 0 && state.IconCount > 0 && !state.AutoArrange {
+		// 预览复用整理时的目标坐标，保留真实坐标用于对照。
+		layout := layoutDesktopFences(icons, state.Grid, columns)
+		state.Plan = layout.Boxes
+		targets := make(map[int]FenceMove, len(layout.Moves))
+		for _, move := range layout.Moves {
+			targets[move.Index] = move
+		}
+		state.PlanIcons = append([]DesktopIcon(nil), icons...)
+		for i, icon := range state.PlanIcons {
+			if move, ok := targets[icon.Index]; ok {
+				state.PlanIcons[i].X, state.PlanIcons[i].Y = move.X, move.Y
+			}
+		}
+		settings := state.WidgetSettings
+		state.PlanWidgets = state.Panels.arrange(settings, state.Grid, state.PlanIcons, state.Plan)
+		compactPanelTiles(state.PlanWidgets, items, state.Panels, state.Grid)
 	}
 	return state
 }
@@ -418,24 +508,16 @@ func (s *desktopFenceService) setEnabled(enabled bool) error {
 	s.mu.Lock()
 	s.enabled = enabled
 	s.mu.Unlock()
-	if enabled {
+	// 即使隐藏格子，也要跟踪桌面图标和系统主题的变化，让组件继续避让。
+	if enabled || s.hasTiles() {
 		s.startLayer()
-		go s.refreshLoop()
+		s.startPolling()
 		return s.refresh()
 	}
+	s.stopPolling()
 	s.mu.Lock()
-	if s.stopPoll != nil {
-		close(s.stopPoll)
-		s.stopPoll = nil
-	}
-	s.polling = false
 	s.lastKey = ""
 	s.mu.Unlock()
-	if len(s.widgetsSettings().enabledKinds()) > 0 {
-		// 关掉的只是格子：小组件还开着的话图层留着，把格子去掉重画一遍。
-		s.startLayer()
-		return s.refresh()
-	}
 	s.stopLayer()
 	return nil
 }
@@ -523,6 +605,7 @@ func (s *desktopFenceService) organize() (report DesktopFenceReport, err error) 
 	}
 	report = DesktopFenceReport{Moved: moved, Boxes: len(layout.Specs), Counts: counts, Columns: columns}
 	s.startLayer()
+	s.startPolling()
 	if err := s.refreshWith(view); err != nil {
 		s.setLastError(err)
 	}
@@ -596,11 +679,11 @@ func (s *desktopFenceService) restore() (int, error) {
 	if s.saveSetting != nil {
 		s.saveSetting(settingFenceBoxes, "")
 	}
-	if len(s.widgetsSettings().enabledKinds()) > 0 {
+	if s.hasTiles() {
 		// 格子撤了，但小组件还开着：图层留着，把格子去掉、小组件重新找空位画上。
-		s.lastKey = ""
 		return restored, s.refresh()
 	}
+	s.stopPolling()
 	s.stopLayer()
 	return restored, nil
 }

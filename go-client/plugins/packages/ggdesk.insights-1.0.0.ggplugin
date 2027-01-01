@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.insights",
+  "version": "1.0.0",
+  "name": "使用统计与智能排序",
+  "author": "GGDesk",
+  "summary": "查看常用应用与分类排行，按启动次数和最近使用时间调整顺序。",
+  "tool": "insights",
+  "features": [
+    "启动排行",
+    "活跃分类",
+    "智能排序"
+  ]
+}

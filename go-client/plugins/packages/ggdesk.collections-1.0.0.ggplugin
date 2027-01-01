@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.collections",
+  "version": "1.0.0",
+  "name": "标签与文件夹",
+  "author": "GGDesk",
+  "summary": "给同一个应用添加多个标签，按标签查找，或按程序所在的文件夹浏览。",
+  "tool": "collections",
+  "features": [
+    "标签管理",
+    "标签搜索",
+    "文件夹视图"
+  ]
+}

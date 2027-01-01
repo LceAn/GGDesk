@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.web",
+  "version": "1.0.0",
+  "name": "网页搜索",
+  "author": "GGDesk",
+  "summary": "按关键词跳转到常用网站，或通过所选搜索引擎查询。",
+  "tool": "web",
+  "features": [
+    "关键词搜索",
+    "网址直达",
+    "搜索引擎"
+  ]
+}

@@ -1,17 +1,12 @@
 package main
 
 import (
-	"bytes"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 )
 
 type OutputShortcut struct {
@@ -21,10 +16,14 @@ type OutputShortcut struct {
 }
 
 type GenerateReport struct {
-	OutputPath string   `json:"outputPath"`
-	Created    int      `json:"created"`
-	Added      int      `json:"added"`
-	Failures   []string `json:"failures"`
+	OutputPath    string   `json:"outputPath"`
+	Created       int      `json:"created"`
+	Added         int      `json:"added"`
+	Failures      []string `json:"failures"`
+	FailedIndices []int    `json:"failedIndices"`
+	Archived      int      `json:"archived,omitempty"`
+	ArchiveID     string   `json:"archiveId,omitempty"`
+	ArchiveError  string   `json:"archiveError,omitempty"`
 }
 
 func (a *App) ResolveOutputPath(path string) string {
@@ -78,12 +77,8 @@ func (a *App) PreviewOutputShortcuts(path string) ([]OutputShortcut, error) {
 	return items, nil
 }
 
-// lnkJob 描述一个待创建的 .lnk：PowerShell 清单里的条目。
 type lnkJob struct {
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Target string `json:"target"`
-	Args   string `json:"args"`
+	Name, Path, Target, Args string
 }
 
 func (a *App) GenerateShortcutsFromScan(results []ScanResult, outputPath string, addToDB bool) (GenerateReport, error) {
@@ -94,16 +89,36 @@ func (a *App) GenerateShortcutsFromScan(results []ScanResult, outputPath string,
 	if err := os.MkdirAll(out, 0755); err != nil {
 		return GenerateReport{}, err
 	}
-	report := GenerateReport{OutputPath: out, Failures: []string{}}
+	report := GenerateReport{OutputPath: out, Failures: []string{}, FailedIndices: []int{}}
 
 	// 先把所有选中项整理成清单；同名 .lnk 加序号后缀，
 	// 否则两个同名程序会互相覆盖，DB 里多条目指向同一个文件。
 	// selectedResults 与 jobs 一一对应，失败回填时按下标取回原始结果。
 	jobs := []lnkJob{}
 	selectedResults := []ScanResult{}
+	var indices []int
 	usedNames := map[string]bool{}
-	for _, result := range results {
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		return report, err
+	}
+	for _, entry := range entries {
+		name := strings.ToLower(entry.Name())
+		if strings.HasSuffix(name, ".lnk") {
+			usedNames[strings.TrimSuffix(name, ".lnk")] = true
+		}
+	}
+	for index, result := range results {
 		if !result.Selected {
+			continue
+		}
+		target, args := strings.TrimSpace(result.ExePath), strings.TrimSpace(result.Args)
+		if result.SourceType == "uwp" && uwpArgs(result) != "" {
+			target, args = "explorer.exe", uwpArgs(result)
+		}
+		if target == "" {
+			report.Failures = append(report.Failures, result.Name+": 目标为空")
+			report.FailedIndices = append(report.FailedIndices, index)
 			continue
 		}
 		name := strings.TrimSpace(result.Name)
@@ -116,175 +131,51 @@ func (a *App) GenerateShortcutsFromScan(results []ScanResult, outputPath string,
 		jobs = append(jobs, lnkJob{
 			Name:   name,
 			Path:   filepath.Join(out, finalName+".lnk"),
-			Target: result.ExePath,
-			Args:   uwpArgs(result),
+			Target: target,
+			Args:   args,
 		})
 		selectedResults = append(selectedResults, result)
+		indices = append(indices, index)
 	}
 	if len(jobs) == 0 {
 		return report, nil
 	}
 
-	// 一次 PowerShell 调用批量创建：逐个起进程在 300 项时要花 1-2 分钟。
 	failures, err := createShortcutFilesBatch(jobs)
 	if err != nil {
 		return report, err
 	}
+	var added []ScanResult
 	for i, job := range jobs {
 		if failure, failed := failures[i]; failed {
 			report.Failures = append(report.Failures, job.Name+": "+failure)
+			report.FailedIndices = append(report.FailedIndices, indices[i])
 			continue
 		}
 		report.Created++
 		if addToDB {
 			result := selectedResults[i]
 			result.LnkPath = job.Path
-			if result.Category == "" {
-				result.Category = SuggestCategory(result.Name, result.ExePath, result.SourceType)
-			}
-			if err := a.upsertShortcut(result); err != nil {
-				report.Failures = append(report.Failures, job.Name+" 入库失败: "+err.Error())
-			} else {
-				report.Added++
-			}
+			added = append(added, result)
+		}
+	}
+	a.archiveGenerated(&report, jobs, failures)
+	if len(added) > 0 {
+		report.Added, err = a.AddScanResults(added)
+		if err != nil {
+			return report, fmt.Errorf("已生成 %d 个文件，加入启动页失败：%w", report.Created, err)
 		}
 	}
 	return report, nil
 }
 
-// createShortcutFilesBatch 用单次 PowerShell 调用批量创建 .lnk。
-// 返回 map：job 下标 -> 失败原因（成功项无条目）。
-func createShortcutFilesBatch(jobs []lnkJob) (map[int]string, error) {
-	result := map[int]string{}
-	if len(jobs) == 0 {
-		return result, nil
-	}
-	if runtime.GOOS != "windows" {
-		return nil, errors.New("当前只支持在 Windows 生成 .lnk 快捷方式")
-	}
-	payload, err := json.Marshal(jobs)
-	if err != nil {
-		return nil, err
-	}
-	manifest, err := os.CreateTemp("", "ggdesk-lnk-*.json")
-	if err != nil {
-		return nil, err
-	}
-	manifestPath := manifest.Name()
-	defer os.Remove(manifestPath)
-	if _, err := manifest.Write(payload); err != nil {
-		manifest.Close()
-		return nil, err
-	}
-	if err := manifest.Close(); err != nil {
-		return nil, err
-	}
-
-	script := `
-$ErrorActionPreference = "Continue"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$shell = New-Object -ComObject WScript.Shell
-$items = Get-Content -LiteralPath $env:GGDESK_MANIFEST -Raw -Encoding UTF8 | ConvertFrom-Json
-$failures = @()
-$index = 0
-foreach ($item in $items) {
-  try {
-    $shortcut = $shell.CreateShortcut($item.path)
-    if ($item.args -ne "") {
-      $shortcut.TargetPath = "explorer.exe"
-      $shortcut.Arguments = $item.args
-      $shortcut.IconLocation = "explorer.exe,0"
-    } else {
-      $shortcut.TargetPath = $item.target
-      if (Test-Path -LiteralPath $item.target) {
-        $shortcut.WorkingDirectory = Split-Path -Parent $item.target
-        $shortcut.IconLocation = $item.target
-      }
-    }
-    $shortcut.Save()
-  } catch {
-    $failures += @{ index = $index; error = $_.Exception.Message }
-  }
-  $index += 1
-}
-$failures | ConvertTo-Json -Compress
-`
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script)
-	hideCmdWindow(cmd)
-	cmd.Env = append(os.Environ(), "GGDESK_MANIFEST="+manifestPath)
-	// stdout 只放失败清单 JSON；stderr 单独收集，避免警告文本混进 JSON 导致解析失败被当成「全部成功」。
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		return nil, errors.New("创建快捷方式失败：" + detail)
-	}
-
-	text := strings.TrimSpace(string(out))
-	if text == "" {
-		return result, nil
-	}
-	var list []struct {
-		Index int    `json:"index"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(text), &list); err != nil {
-		var one struct {
-			Index int    `json:"index"`
-			Error string `json:"error"`
-		}
-		if err2 := json.Unmarshal([]byte(text), &one); err2 == nil {
-			result[one.Index] = one.Error
-		}
-		return result, nil
-	}
-	for _, item := range list {
-		result[item.Index] = item.Error
-	}
-	return result, nil
-}
-
 func (a *App) upsertShortcut(result ScanResult) error {
-	exePath := strings.TrimSpace(result.ExePath)
-	lnkPath := strings.TrimSpace(result.LnkPath)
-	if exePath == "" && lnkPath == "" {
+	if strings.TrimSpace(result.ExePath) == "" && strings.TrimSpace(result.LnkPath) == "" {
 		return errors.New("快捷方式目标为空")
 	}
-	category := cleanCategory(result.Category)
-	if category == "" {
-		category = SuggestCategory(result.Name, exePath, result.SourceType)
-	}
-	tx, err := a.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))`, category); err != nil {
-		return err
-	}
-	var id int64
-	// 排除软删除行，且避免 exe_path 为空时误匹配其他空路径记录。
-	if exePath != "" {
-		err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(exe_path) = LOWER(?) AND deleted_at IS NULL`, exePath).Scan(&id)
-	} else {
-		err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(lnk_path) = LOWER(?) AND deleted_at IS NULL`, lnkPath).Scan(&id)
-	}
-	if err == sql.ErrNoRows {
-		_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at, sort_order)
-			VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
-			result.Name, exePath, lnkPath, result.SourceType, uwpArgs(result), category, time.Now().Format(time.RFC3339))
-	} else if err == nil {
-		_, err = tx.Exec(`UPDATE shortcuts SET name = ?, lnk_path = ?, source_type = ?, args = ?, category = ? WHERE id = ?`,
-			result.Name, lnkPath, result.SourceType, uwpArgs(result), category, id)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	result.Selected = true
+	_, err := a.AddScanResults([]ScanResult{result})
+	return err
 }
 
 func previewWindowsShortcuts(path string) ([]OutputShortcut, error) {

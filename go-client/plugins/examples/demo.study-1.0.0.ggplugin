@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "id": "demo.study",
+  "version": "1.0.0",
+  "name": "学习桌面",
+  "author": "Example",
+  "summary": "按扩展名收集电子书，并显示一个考试倒计时。",
+  "tiles": [
+    {
+      "id": "books",
+      "title": "电子书",
+      "type": "files",
+      "extensions": [
+        "pdf",
+        "epub"
+      ]
+    },
+    {
+      "id": "exam",
+      "title": "考试倒计时",
+      "type": "countdown",
+      "date": "2027-06-07"
+    }
+  ]
+}

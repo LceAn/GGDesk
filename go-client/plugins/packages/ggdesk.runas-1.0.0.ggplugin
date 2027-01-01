@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "ggdesk.runas",
+  "version": "1.0.0",
+  "name": "以其他用户身份运行",
+  "author": "GGDesk",
+  "summary": "从快捷方式的右键菜单打开 Windows 账户选择窗口。",
+  "tool": "runas",
+  "features": [
+    "切换运行身份"
+  ]
+}

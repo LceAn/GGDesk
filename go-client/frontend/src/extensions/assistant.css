@@ -1,0 +1,93 @@
+.assistant-options,
+.assistant-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.assistant-row,
+.assistant-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.assistant-row > :is(h2, strong) { color: var(--text-strong); font-weight: 600; }
+.assistant-row > :is(h2, [role="status"]) { flex: 1 1 auto; min-width: 0; }
+.assistant-row > svg { flex: none; color: var(--accent-strong); }
+.assistant-row > button { margin-inline-start: auto; }
+.assistant-row button { max-width: 100%; }
+.assistant-row .assistant-icon,
+#app .assistant-row .assistant-icon {
+  flex: none;
+  width: 33px;
+  height: 33px;
+  padding: 0;
+}
+
+.assistant-options select { flex: 1 1 auto; height: 33px; max-width: 100%; }
+.assistant-options textarea {
+  width: 100%;
+  min-height: 84px;
+  max-height: 240px;
+  resize: vertical;
+  line-height: 1.6;
+  font-family: inherit;
+}
+.assistant-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.assistant-cache { border-top: 1px solid var(--line); padding-top: 10px; }
+.assistant-review {
+  padding: 10px 12px;
+  margin-block: 8px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.assistant-list {
+  max-height: min(34vh, 280px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-block: 1px solid var(--line);
+}
+.assistant-list label.assistant-suggestion {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+  padding: 8px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.assistant-suggestion + .assistant-suggestion { border-top: 1px solid var(--line); }
+.assistant-suggestion:hover { background: var(--surface-strong); }
+.assistant-suggestion:has(:checked) { background: var(--surface-blue); }
+.assistant-suggestion:has(:disabled) { opacity: .65; cursor: default; }
+.assistant-suggestion input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.assistant-suggestion strong { color: var(--text-strong); font-size: 13px; }
+.assistant-suggestion small { margin-inline-start: 8px; font-size: 11px; }
+.assistant-suggestion span > span { display: block; margin-top: 2px; }
+
+@container (max-width: 340px) {
+  .assistant-presets,
+  .assistant-options .ai-status { flex-basis: 100%; }
+  .assistant-review .assistant-row:first-child > [role="status"] { flex-basis: 100%; }
+  .assistant-suggestion small { display: block; margin-inline-start: 0; }
+}

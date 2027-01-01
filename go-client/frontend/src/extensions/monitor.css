@@ -1,0 +1,16 @@
+.metrics-live {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px;
+  border-block:1px solid var(--line); padding:20px 0; margin-bottom:14px;
+}
+.metrics-live div { display:grid; grid-template-rows:auto auto 8px auto; gap:7px; min-width:0; align-content:start; }
+.metrics-live span,.metrics-live small { color:var(--text-muted); font-size:12px; }
+.metrics-live strong { color:var(--text-strong); font-weight:550; font-size:23px; font-variant-numeric:tabular-nums; }
+.metrics-live progress { width:100%; border:none; height:6px; border-radius:4px; overflow:hidden; appearance:none; }
+.metrics-live progress::-webkit-progress-bar { background:var(--line); }
+.metrics-live progress::-webkit-progress-value { background:var(--accent); border-radius:4px; }
+.metrics-live div:nth-child(2) progress::-webkit-progress-value { background:#15a881; }
+@container (max-width:455px) {
+  .metrics-live { gap:12px; grid-template-columns:1fr 1fr; }
+  .metrics-live div:last-child { grid-column:span 2; display:flex; justify-content:space-between; align-items:center; }
+  .metrics-live strong { font-size:19px; }
+}

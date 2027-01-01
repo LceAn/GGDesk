@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "demo.reference",
+  "version": "1.0.0",
+  "name": "开发文档搜索",
+  "author": "Example",
+  "summary": "从快捷页搜索 MDN 和 Go 文档。",
+  "searches": [
+    {
+      "title": "MDN",
+      "keyword": "mdn",
+      "url": "https://developer.mozilla.org/zh-CN/search?q={q}"
+    },
+    {
+      "title": "Go 文档",
+      "keyword": "gopkg",
+      "url": "https://pkg.go.dev/search?q={q}"
+    }
+  ]
+}

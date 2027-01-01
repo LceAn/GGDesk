@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "ggdesk.monitor",
+  "version": "1.0.0",
+  "name": "系统监视",
+  "author": "GGDesk",
+  "summary": "查看 CPU、物理内存和开机时长，也可固定到桌面。",
+  "tool": "monitor",
+  "features": [
+    "处理器使用率",
+    "内存占用",
+    "运行时间"
+  ],
+  "tiles": [
+    {
+      "id": "system",
+      "title": "系统监视",
+      "type": "metrics"
+    }
+  ]
+}

@@ -237,6 +237,9 @@ var storeSettingsSection = func(values map[string]string) error {
 
 // GetHotCornerSettings 读鼠标边角的设置。
 func (a *App) GetHotCornerSettings() HotCornerSettings {
+	if !a.pluginActive("ggdesk.corners") {
+		return defaultCornerSettings()
+	}
 	values, err := loadSettingsSection()
 	if err != nil {
 		return defaultCornerSettings()
@@ -246,6 +249,9 @@ func (a *App) GetHotCornerSettings() HotCornerSettings {
 
 // SaveHotCornerSettings 存鼠标边角的设置，并让它马上生效（开关、停留时长、各个角的动作都是立刻生效）。
 func (a *App) SaveHotCornerSettings(settings HotCornerSettings) error {
+	if !a.pluginActive("ggdesk.corners") {
+		return errPluginInactive
+	}
 	settings = normalizeCornerSettings(settings)
 	if err := storeSettingsSection(settings.values()); err != nil {
 		return err
@@ -258,6 +264,9 @@ func (a *App) SaveHotCornerSettings(settings HotCornerSettings) error {
 
 // runCornerAction 执行角上配的动作，并告诉界面刚才是哪个角触发了什么（界面在前台时给个提示）。
 func (a *App) runCornerAction(corner hotCorner, action cornerAction) {
+	if !a.pluginActive("ggdesk.corners") {
+		return
+	}
 	switch action {
 	case cornerActionSummon:
 		showMainWindow(a.ctx, a.popupPositionSetting())

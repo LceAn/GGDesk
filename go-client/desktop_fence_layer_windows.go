@@ -66,7 +66,8 @@ const (
 	fenceExToolWindow  = 0x00000080
 	fenceWsPopup       = 0x80000000
 	fenceWsChild       = 0x40000000
-	fenceWsClipBoth    = 0x0C000000 // WS_CLIPSIBLINGS|WS_CLIPCHILDREN
+	fenceWsClipBoth    = 0x06000000 // WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+	fenceWsDisabled    = 0x08000000 // 仅原有壁纸背景不接收鼠标输入
 	fenceSwHide        = 0
 	fenceSwShowNA      = 8
 	fenceSwpNoActivate = 0x0010
@@ -82,7 +83,6 @@ const (
 	fenceDefaultChar   = 1
 	fenceVariablePitch = 2
 	fenceSemibold      = 600
-	fenceDrawTextFlags = 0x20 | 0x04 | 0x1000 | 0x8000 // 单行、垂直居中、不处理 & 前缀、过长打点
 	fenceTimerID       = 1
 	// fenceKeyColor 是色键：图层里这个颜色的像素不显示（品红，配色里不会出现）。
 	fenceKeyColor = 0x00FF00FF
@@ -97,10 +97,9 @@ const (
 	// fenceLayerFont 是标题用的字体（系统自带，中英文都有）。
 	fenceLayerFont = "Microsoft YaHei UI"
 	// 标题栏高、圆角、文字内边距都按这几个基准随缩放走（像素，100% 缩放时的值）。
-	fenceRadiusPX    = 8
-	fenceInsetPX     = 10
-	fenceFontPX      = 12
-	fenceSupersample = 4
+	fenceRadiusPX = 16
+	fenceInsetPX  = 12
+	fenceFontPX   = 13
 )
 
 var errFenceLayerNotRunning = errors.New("桌面图层没有在运行")
@@ -118,24 +117,34 @@ type fencePaintStruct struct {
 
 // fenceLayerRequest 是一次「画这些格子」的托付：boxes 和 widgets 都为空表示把图层藏起来。
 type fenceLayerRequest struct {
+	icon    func(panelItem) string
+	grid    FenceGrid
+	items   map[string][]panelItem
+	issues  map[string]string
+	move    func(string, int, int)
+	open    func(panelItem)
 	boxes   []FenceBox
 	widgets []FenceWidget
 	dark    bool
 	scale   float64
 	// weather 是天气小组件要画的内容（没开天气时为 nil）；now 是画这一帧的时刻（时钟、万年历都按它画）。
-	weather *WeatherSnapshot
-	now     time.Time
+	weather   *WeatherSnapshot
+	bluetooth *BluetoothSnapshot
+	now       time.Time
 }
 
 // fenceLayerService 管图层窗口和它所在的线程。公开方法可以在任意 goroutine 上调用。
 type fenceLayerService struct {
-	mu       sync.Mutex
-	started  bool
-	ready    chan struct{}
-	threadID uint32
-	pending  fenceLayerRequest
-	hasReq   bool
-	reply    chan error
+	requestMu sync.Mutex
+	tiles     map[string]*desktopTile
+	done      chan struct{}
+	mu        sync.Mutex
+	started   bool
+	ready     chan struct{}
+	threadID  uint32
+	pending   fenceLayerRequest
+	hasReq    bool
+	reply     chan error
 
 	// 以下几项只在图层线程上碰。
 	window  uintptr
@@ -151,6 +160,7 @@ type fenceLayerService struct {
 	// lastWidgetMinute 是上一次画上小组件的时刻：整分 / 跨天这类要换画面的点在 watchdog 里检查。
 	lastWidgetMinute time.Time
 	hasWidgets       bool
+	glass            desktopGlass
 	// shownAtomic 是 s.shown 的线程安全读法（别的 goroutine 的 refresh 要看图层是不是还显示着）。
 	shownAtomic bool
 	// onResize 在桌面大小变了的时候被调用（在图层线程上，实现里自己开 goroutine）。
@@ -159,18 +169,28 @@ type fenceLayerService struct {
 
 // start 起图层线程。已经起着就不做事。
 func (s *fenceLayerService) start() {
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
 		return
 	}
 	ready := make(chan struct{})
+	done := make(chan struct{})
+	s.done = done
 	s.started, s.ready = true, ready
 	s.mu.Unlock()
 
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		defer func() {
+			s.mu.Lock()
+			s.started, s.threadID = false, 0
+			s.mu.Unlock()
+			close(done)
+		}()
 
 		tid, _, _ := procGetCurrentThreadID.Call()
 		s.mu.Lock()
@@ -203,9 +223,6 @@ func (s *fenceLayerService) start() {
 			case wmFenceLayerStop:
 				procKillTimer.Call(0, fenceTimerID)
 				s.teardown()
-				s.mu.Lock()
-				s.started, s.threadID = false, 0
-				s.mu.Unlock()
 				return
 			case fenceWmTimer:
 				s.watchdog()
@@ -219,11 +236,28 @@ func (s *fenceLayerService) start() {
 
 // stop 让图层线程收工：窗口销毁，格子从桌面上消失。
 func (s *fenceLayerService) stop() {
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
 	s.mu.Lock()
-	started, tid := s.started, s.threadID
+	started, ready, done := s.started, s.ready, s.done
 	s.mu.Unlock()
-	if started && tid != 0 {
+	if !started {
+		return
+	}
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		return
+	}
+	s.mu.Lock()
+	tid := s.threadID
+	s.mu.Unlock()
+	if tid != 0 {
 		procPostThreadMessageW.Call(uintptr(tid), wmFenceLayerStop, 0, 0)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -257,6 +291,8 @@ func (s *fenceLayerService) markStale() {
 
 // show 让图层线程画出一组格子（boxes 为空是藏起来），等它画完才返回。
 func (s *fenceLayerService) show(request fenceLayerRequest) error {
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
 	s.mu.Lock()
 	started, ready := s.started, s.ready
 	s.mu.Unlock()
@@ -274,10 +310,9 @@ func (s *fenceLayerService) show(request fenceLayerRequest) error {
 		s.mu.Unlock()
 		return errFenceLayerNotRunning
 	}
-	s.pending = fenceLayerRequest{
-		boxes: append([]FenceBox(nil), request.boxes...), widgets: append([]FenceWidget(nil), request.widgets...),
-		dark: request.dark, scale: request.scale, weather: request.weather, now: request.now,
-	}
+	s.pending = request
+	s.pending.boxes = append([]FenceBox(nil), request.boxes...)
+	s.pending.widgets = append([]FenceWidget(nil), request.widgets...)
 	s.hasReq = true
 	reply := make(chan error, 1)
 	s.reply = reply
@@ -302,27 +337,52 @@ func (s *fenceLayerService) runRequest() error {
 	if !has {
 		return nil
 	}
-	if len(request.boxes) == 0 && len(request.widgets) == 0 {
-		if s.window != 0 {
-			procShowWindow.Call(s.window, fenceSwHide)
+	return s.display(request)
+}
+
+func (s *fenceLayerService) display(request fenceLayerRequest) error {
+	if len(request.boxes) == 0 && s.window != 0 {
+		procShowWindow.Call(s.window, fenceSwHide)
+	}
+	if len(request.boxes) > 0 {
+		if err := s.attach(); err != nil {
+			return err
 		}
-		s.shown = false
-		s.setShown(false)
-		s.hasWidgets = false
-		return nil
-	}
-	if err := s.attach(); err != nil {
-		return err
-	}
-	if err := s.paint(request); err != nil {
-		return err
-	}
-	if !s.shown {
+		if err := s.paint(request); err != nil {
+			return err
+		}
 		procShowWindow.Call(s.window, fenceSwShowNA)
-		s.shown = true
-		s.setShown(true)
+	}
+	if len(request.widgets) == 0 {
+		s.closeTiles()
+	} else {
+		list := findDesktopListView()
+		parent, _, _ := procGetParent.Call(list)
+		if list == 0 || parent == 0 {
+			return errDesktopViewMissing
+		}
+		if err := s.syncTiles(parent, request); err != nil {
+			return err
+		}
+		s.defView = list
 	}
 	s.last = request
+	s.hasWidgets = len(request.widgets) > 0
+	needsGlass := false
+	for _, w := range request.widgets {
+		if w.Style == "glass" {
+			needsGlass = true
+			break
+		}
+	}
+	if !needsGlass {
+		s.glass = desktopGlass{}
+	} else if s.glass.loading == nil {
+		s.glass.poll(time.Now())
+	}
+	s.lastWidgetMinute = request.now
+	s.shown = s.hasWidgets || len(request.boxes) > 0
+	s.setShown(s.shown)
 	return nil
 }
 
@@ -348,13 +408,6 @@ func (s *fenceLayerService) paint(request fenceLayerRequest) error {
 	if err := s.canvas.render(request.boxes, request.dark, s.font, request.scale); err != nil {
 		return err
 	}
-	if len(request.widgets) > 0 {
-		if err := s.canvas.renderWidgets(request, s.widgetFontSet(request)); err != nil {
-			return err
-		}
-	}
-	s.hasWidgets = len(request.widgets) > 0
-	s.lastWidgetMinute = request.now
 	fencePaintHook = s.canvas
 	procInvalidateRect.Call(s.window, 0, 1)
 	return nil
@@ -390,7 +443,7 @@ func (s *fenceLayerService) attach() error {
 		return err
 	}
 	// 做成真正的子窗口（先不显示：画完、设好色键再显示），铺满壁纸层，排在它的最前面（它自己画壁纸）。
-	procSetWindowLongPtrW.Call(window, gwlStyle, fenceWsChild|fenceWsClipBoth)
+	procSetWindowLongPtrW.Call(window, gwlStyle, fenceWsChild|fenceWsClipBoth|fenceWsDisabled)
 	width, height := desktopViewSize()
 	if ret, _, callErr := procSetWindowPos.Call(window, 0 /* HWND_TOP */, 0, 0, uintptr(width), uintptr(height),
 		fenceSwpNoActivate|fenceSwpFrame); ret == 0 {
@@ -430,29 +483,22 @@ func setParentIntoDesktop(child, parent uintptr) error {
 
 // watchdog 在图层线程上定时自查。
 func (s *fenceLayerService) watchdog() {
-	if s.window == 0 || !s.shown {
+	if !s.shown {
 		return
 	}
-	if !isWindowAlive(s.window) || !isWindowAlive(s.host) || !isWindowAlive(s.defView) {
-		// 资源管理器重启过：桌面窗口换了新的，图层跟着原来那扇一起没了。重新挂一遍，照上次的样子画回来。
-		s.window, s.host, s.defView, s.shown = 0, 0, 0, false
+	dead := !isWindowAlive(s.defView)
+	if len(s.last.boxes) > 0 {
+		dead = dead || !isWindowAlive(s.window) || !isWindowAlive(s.host)
+	}
+	for _, t := range s.tiles {
+		dead = dead || !isWindowAlive(t.hwnd) || !isWindowAlive(t.overlay)
+	}
+	if dead {
 		s.setShown(false)
-		s.canvas.close()
-		s.canvas = nil
-		s.mu.Lock()
+		// Explorer 重启后先重新挂载，再重画；找不到桌面时下次继续尝试。
 		last := s.last
-		s.mu.Unlock()
-		if len(last.boxes) > 0 || len(last.widgets) > 0 {
-			if len(last.widgets) > 0 && last.now.IsZero() {
-				last.now = time.Now()
-			}
-			_ = s.paint(last)
-			if s.window != 0 {
-				procShowWindow.Call(s.window, fenceSwShowNA)
-				s.shown = true
-				s.setShown(true)
-			}
-		}
+		last.now = time.Now()
+		_ = s.display(last)
 		return
 	}
 	if s.canvas != nil && s.onResize != nil {
@@ -462,38 +508,31 @@ func (s *fenceLayerService) watchdog() {
 	}
 }
 
-// tickWidgets 在图层线程上定时看一眼：画着时钟（或万年历 / 天气）时，跨了一分钟就重画一遍，
-// 跨了日期也重画（万年历的「今天」、天气的「今天 / 明天」要换）。工具栏的日期时间本身也不用用户点什么。
+// 走时只更新组件自己的小画布，不重排格子，也不覆盖正在拖动的位置。
 func (s *fenceLayerService) tickWidgets() {
-	if !s.hasWidgets || s.window == 0 || !s.shown {
+	if !s.hasWidgets || !s.shown {
 		return
 	}
 	now := time.Now()
-	last := s.lastWidgetMinute
-	if last.IsZero() {
-		s.lastWidgetMinute = now
+	newMinute := now.Truncate(time.Minute) != s.lastWidgetMinute.Truncate(time.Minute)
+	changed := !s.glass.nextCheck.IsZero() && s.glass.poll(now)
+	if !newMinute && !changed && s.tiles[monitorKey] == nil {
 		return
 	}
-	sameMinute := last.Year() == now.Year() && last.Month() == now.Month() && last.Day() == now.Day() && last.Hour() == now.Hour() && last.Minute() == now.Minute()
-	if sameMinute {
-		return
+	s.lastWidgetMinute = now
+	for _, t := range s.tiles {
+		if (newMinute && t.widget.isWidget()) || (changed && t.widget.Style == "glass") || (t.widget.Kind == monitorKey && !t.down) {
+			t.request.now = now
+			_ = t.redraw()
+		}
 	}
-	s.mu.Lock()
-	request := s.last
-	s.mu.Unlock()
-	if len(request.widgets) == 0 {
-		return
-	}
-	request.now = now
-	if err := s.paint(request); err != nil {
-		return
-	}
-	s.shown = true
-	s.setShown(true)
-	procShowWindow.Call(s.window, fenceSwShowNA)
 }
 
 func (s *fenceLayerService) teardown() {
+	s.closeTiles()
+	s.glass = desktopGlass{}
+	s.last = fenceLayerRequest{}
+	s.hasWidgets = false
 	fencePaintHook = nil
 	if s.window != 0 {
 		procShowWindow.Call(s.window, fenceSwHide)
@@ -668,17 +707,17 @@ type fencePalette struct{ header, body, border, text fenceColor }
 func fencePaletteFor(dark bool) fencePalette {
 	if dark {
 		return fencePalette{
-			header: fenceColor{44, 47, 54},
-			body:   fenceColor{32, 35, 42},
-			border: fenceColor{96, 104, 122},
-			text:   fenceColor{236, 238, 242},
+			header: fenceColor{49, 54, 63},
+			body:   fenceColor{33, 37, 45},
+			border: fenceColor{78, 85, 96},
+			text:   fenceColor{246, 248, 253},
 		}
 	}
 	return fencePalette{
-		header: fenceColor{246, 247, 250},
-		body:   fenceColor{232, 237, 244},
-		border: fenceColor{120, 132, 150},
-		text:   fenceColor{32, 38, 48},
+		header: fenceColor{249, 251, 255},
+		body:   fenceColor{215, 226, 239},
+		border: fenceColor{245, 249, 255},
+		text:   fenceColor{32, 43, 60},
 	}
 }
 
@@ -727,13 +766,11 @@ func (c *fenceCanvas) render(boxes []FenceBox, dark bool, font uintptr, scale fl
 	c.clear()
 	palette := fencePaletteFor(dark)
 	for _, box := range boxes {
-		radius := int(math.Round(fenceRadiusPX * scale))
-		header := int(math.Round(fenceHeaderPX * scale))
-		c.fill(fenceShape{x0: box.X, y0: box.Y, x1: box.X + box.W, y1: box.Y + box.H, radius: radius, top: true, bottom: true}, palette.body, palette.border)
-		c.fill(fenceShape{x0: box.X, y0: box.Y, x1: box.X + box.W, y1: box.Y + header, radius: radius, top: true, bottom: false}, palette.header, palette.header)
+		header := scaled(fenceHeaderPX, scale)
+		c.panel(box.X, box.Y, box.W, box.H, scaled(fenceRadiusPX, scale), header, palette.header, palette.body, palette.border)
 	}
 	for _, box := range boxes {
-		if err := c.drawLabel(box, palette, font, scale); err != nil {
+		if err := c.drawLabel(box, palette, font, scale, dark); err != nil {
 			return err
 		}
 	}
@@ -750,106 +787,118 @@ func (c *fenceCanvas) clear() {
 	}
 }
 
-// drawLabel 在标题栏上写「标题  数量」。
-func (c *fenceCanvas) drawLabel(box FenceBox, palette fencePalette, font uintptr, scale float64) error {
-	if font == 0 {
+func scaled(value int, scale float64) int {
+	return int(math.Round(float64(value) * scale))
+}
+
+// 格子色标与桌面页图例一致。单列格子优先保留完整名称。
+func (c *fenceCanvas) drawLabel(box FenceBox, palette fencePalette, font uintptr, scale float64, dark bool) error {
+	header := min(box.H, scaled(fenceHeaderPX, scale))
+	if font == 0 || header < 6 || box.W < 24 {
 		return nil
 	}
-	inset := int(math.Round(fenceInsetPX * scale))
-	header := int(math.Round(fenceHeaderPX * scale))
-	left, top := box.X+inset, box.Y
-	right, bottom := box.X+box.W-inset, box.Y+header
-	if right-left <= 4 || bottom-top <= 2 {
-		return nil
+	color := map[string]fenceColor{
+		"shortcut": {44, 116, 233}, "folder": {218, 139, 18},
+		"file": {10, 152, 120}, "system": {133, 98, 205},
+	}[box.Kind]
+	if dark {
+		color = color.mix(palette.text, .28)
 	}
-	procSelectObject.Call(c.dc, font)
-	procSetBkMode.Call(c.dc, fenceBkTransparent)
-	procSetTextColor.Call(c.dc, uintptr(palette.text.colorRef()))
-	text, err := syscall.UTF16FromString(fmt.Sprintf("%s  %d", box.Title, box.Count))
-	if err != nil {
-		return err
+	padding := min(scaled(fenceInsetPX, scale), box.W/12)
+	left, right := box.X+padding, box.X+box.W-padding
+	count := fmt.Sprint(box.Count)
+	countW := scaled(13+8*len(count), scale)
+	labelW := scaled(14*len([]rune(box.Title)), scale)
+	if right-left >= labelW+countW+scaled(20, scale) {
+		r := max(2, scaled(4, scale))
+		c.disc(left+r, box.Y+header/2, r, color)
+		left += scaled(15, scale)
 	}
-	rect := rectValue{left: int32(left), top: int32(top), right: int32(right), bottom: int32(bottom)}
-	if ret, _, _ := procDrawTextW.Call(c.dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)-1), uintptr(unsafe.Pointer(&rect)), fenceDrawTextFlags); ret == 0 {
+	if right-left >= labelW+countW+scaled(3, scale) {
+		h := scaled(18, scale)
+		bg := palette.header.mix(color, .16)
+		c.panel(right-countW, box.Y+(header-h)/2, countW, h, h/2, 0, bg, bg, bg)
+		c.drawText(count, right-countW, box.Y, countW, header, font, palette.text, 1)
+		right -= countW + scaled(3, scale)
+	}
+	if !c.drawText(box.Title, left, box.Y, right-left, header, font, palette.text, 0) {
 		return errors.New("写格子的标题失败")
 	}
 	return nil
 }
 
-// fenceShape 是一个圆角矩形：top / bottom 说的是上下两端的角圆不圆。坐标是像素，右下端不含。
-type fenceShape struct {
-	x0, y0, x1, y1 int
-	radius         int
-	top, bottom    bool
+func (a fenceColor) mix(b fenceColor, t float64) fenceColor {
+	blend := func(x, y uint8) uint8 { return uint8(float64(x)*(1-t) + float64(y)*t + .5) }
+	return fenceColor{blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b)}
 }
 
-// contains 报告点 (x, y) 在不在图形里。
-func (s fenceShape) contains(x, y float64) bool {
-	if x < float64(s.x0) || y < float64(s.y0) || x > float64(s.x1) || y > float64(s.y1) {
-		return false
+// 外边缘必须保持色键干净。按扫描线求圆角，每行只计算一次颜色和左右端点。
+func (c *fenceCanvas) panel(x, y, w, h, radius, header int, top, body, border fenceColor) {
+	radius = min(radius, w/2, h/2)
+	inset := func(d, r int) int {
+		if d < 0 {
+			return r
+		}
+		if d >= r || r <= 0 {
+			return 0
+		}
+		delta := float64(r-d) - .5
+		return r - int(math.Round(math.Sqrt(float64(r*r)-delta*delta)))
 	}
-	cornerX := math.Min(x-float64(s.x0), float64(s.x1)-x)
-	cornerY := math.Min(y-float64(s.y0), float64(s.y1)-y)
-	r := float64(s.radius)
-	if cornerX >= r || cornerY >= r {
-		return true
-	}
-	round := s.top
-	if y-float64(s.y0) > float64(s.y1)-y {
-		round = s.bottom
-	}
-	if !round {
-		return true
-	}
-	// 圆角的圆心在 (x0+r, y0+r)（另外三个角在对应的位置）：到圆心的距离不超过半径才在图形里。
-	dx, dy := r-cornerX, r-cornerY
-	return dx*dx+dy*dy <= r*r
-}
-
-// inset 把图形四边各收进 1 像素。
-func (s fenceShape) inset() fenceShape {
-	return fenceShape{x0: s.x0 + 1, y0: s.y0 + 1, x1: s.x1 - 1, y1: s.y1 - 1, radius: s.radius - 1, top: s.top, bottom: s.bottom}
-}
-
-// fill 把图形画到画布上：每个像素采 4×4 个点看盖住了多少，盖住一半以上才算；边缘 1 像素是 border 色，里面是 fill 色。
-// 不做抗锯齿（见文件开头的说明）。
-func (c *fenceCanvas) fill(shape fenceShape, fill, border fenceColor) {
-	inner := shape.inset()
-	const n = fenceSupersample
-	const each = 1.0 / (n * n)
-	for py := max(shape.y0, 0); py < min(shape.y1+1, c.height); py++ {
-		for px := max(shape.x0, 0); px < min(shape.x1+1, c.width); px++ {
-			// 离四条边都够远的像素整个在图形里面，不用采样。
-			if px >= shape.x0+shape.radius+1 && px <= shape.x1-shape.radius-2 && py >= shape.y0+shape.radius+1 && py <= shape.y1-shape.radius-2 {
-				c.put(px, py, fill)
-				continue
+	for py := max(0, y); py < min(c.height, y+h); py++ {
+		row := py - y
+		d := min(row, h-row-1)
+		outer := inset(d, radius)
+		inner := 1 + inset(d-1, radius-1)
+		fill := top
+		if row >= header {
+			fade := min(1., float64(row-header)/float64(max(1, (h-header)/2)))
+			if header > 0 {
+				fade = .66 + .34*fade
 			}
-			var fillCover, borderCover float32
-			for sy := 0; sy < n; sy++ {
-				for sx := 0; sx < n; sx++ {
-					x := float64(px) + (float64(sx)+0.5)/n
-					y := float64(py) + (float64(sy)+0.5)/n
-					if !shape.contains(x, y) {
-						continue
-					}
-					if inner.contains(x, y) {
-						fillCover += each
-					} else {
-						borderCover += each
-					}
-				}
-			}
-			if borderCover >= 0.5 {
+			fill = top.mix(body, fade)
+		}
+		for px := max(0, x+outer); px < min(c.width, x+w-outer); px++ {
+			if d == 0 || px < x+inner || px >= x+w-inner {
 				c.put(px, py, border)
-			} else if fillCover >= 0.5 {
+			} else {
 				c.put(px, py, fill)
 			}
 		}
 	}
 }
 
-// put 把一个像素涂成指定的颜色。
 func (c *fenceCanvas) put(px, py int, color fenceColor) {
 	i := (py*c.width + px) * 4
 	c.bits[i+0], c.bits[i+1], c.bits[i+2] = color.b, color.g, color.r
+}
+
+// 表盘和天气符号只在面板内部做边缘混色，避免与窗口外的色键混色。
+func (c *fenceCanvas) stroke(x1, y1, x2, y2, radius float64, ink fenceColor) {
+	dx, dy := x2-x1, y2-y1
+	length2 := dx*dx + dy*dy
+	pad := int(math.Ceil(radius)) + 1
+	for y := max(0, int(min(y1, y2))-pad); y < min(c.height, int(max(y1, y2))+pad+1); y++ {
+		for x := max(0, int(min(x1, x2))-pad); x < min(c.width, int(max(x1, x2))+pad+1); x++ {
+			a, b := float64(x)-x1, float64(y)-y1
+			t := 0.
+			if length2 > 0 {
+				t = min(1., max(0., (a*dx+b*dy)/length2))
+			}
+			coverage := radius + .5 - math.Hypot(a-t*dx, b-t*dy)
+			if coverage <= 0 {
+				continue
+			}
+			i := (y*c.width + x) * 4
+			bg := fenceColor{c.bits[i+2], c.bits[i+1], c.bits[i]}
+			if bg.colorRef() == fenceKeyColor {
+				continue
+			}
+			c.put(x, y, bg.mix(ink, min(1., coverage)))
+		}
+	}
+}
+
+func (c *fenceCanvas) disc(x, y, r int, color fenceColor) {
+	c.stroke(float64(x), float64(y), float64(x), float64(y), float64(r), color)
 }

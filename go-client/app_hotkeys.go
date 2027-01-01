@@ -141,6 +141,39 @@ func (a *App) currentSettings() (SettingsBundle, error) {
 	return a.GetSettingsBundle()
 }
 
+// 旧版本只有一个面板快捷键。升级时仅补充未配置的默认值，不抢占已有应用和用户自选的键位。
+func (a *App) availablePanelDefaults(raw map[string]string) map[string]string {
+	added := map[string]string{}
+	used := map[string]bool{}
+	for _, key := range panelKeySettings {
+		if combo, err := normalizeHotkey(raw[key]); err == nil {
+			used[combo] = true
+		}
+	}
+	for _, key := range panelKeySettings[1:] {
+		if _, ok := raw[key]; ok {
+			continue
+		}
+		combo := defaultSettings[key]
+		if _, taken := a.shortcutHotkeyOwner(combo, 0); taken || used[combo] {
+			added[key] = ""
+		}
+	}
+	return added
+}
+
+func (a *App) reservePanelDefaults() {
+	configMu.Lock()
+	ini, err := loadINI(configFilePath())
+	configMu.Unlock()
+	if err != nil {
+		return
+	}
+	for key, value := range a.availablePanelDefaults(ini["Settings"]) {
+		a.saveSettingValue(key, value)
+	}
+}
+
 // hotkeySetting 读配置里的全局热键；配置读不到时按默认值、启用。
 func (a *App) hotkeySetting() string {
 	bundle, err := a.currentSettings()
@@ -156,7 +189,8 @@ func (a *App) desiredHotkeyState() (hotkeyState, error) {
 	if err != nil {
 		return hotkeyState{}, err
 	}
-	state := hotkeyState{Global: desiredGlobalHotkey(bundle.Settings), Shortcuts: map[int64]string{}}
+	state := desiredPanelKeys(bundle.Settings)
+	state.Shortcuts = map[int64]string{}
 	db := a.currentDB()
 	if db == nil {
 		return state, nil
@@ -263,8 +297,10 @@ func (a *App) SetShortcutHotkey(id int64, combo string) error {
 		return err
 	}
 	if combo != "" {
-		if global, err := normalizeHotkey(next.Global); err == nil && global == combo {
-			return fmt.Errorf("热键 %s 和呼出 GGDesk 的全局热键相同，请换一个组合", combo)
+		for i, key := range next.panel() {
+			if global, err := normalizeHotkey(key); err == nil && global == combo {
+				return fmt.Errorf("热键 %s 和「%s」的全局热键相同，请换一个组合", combo, panelKeyLabels[i])
+			}
 		}
 		if name, taken := a.shortcutHotkeyOwner(combo, id); taken {
 			return fmt.Errorf("热键 %s 已经分给了“%s”，请换一个组合", combo, name)

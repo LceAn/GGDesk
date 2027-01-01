@@ -1,0 +1,25 @@
+{
+  "api": 1,
+  "id": "ggdesk.notes",
+  "version": "1.0.0",
+  "name": "便签与待办",
+  "author": "GGDesk",
+  "summary": "记录想法和截止日期，分别放到桌面，随手完成待办。",
+  "tool": "notes",
+  "features": [
+    "置顶",
+    "到期提醒标记"
+  ],
+  "tiles": [
+    {
+      "id": "notes",
+      "title": "便签",
+      "type": "notes"
+    },
+    {
+      "id": "tasks",
+      "title": "待办",
+      "type": "tasks"
+    }
+  ]
+}

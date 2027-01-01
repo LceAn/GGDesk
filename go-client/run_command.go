@@ -18,6 +18,9 @@ var runCommandTarget = func(command string) error {
 // 窗口运行完不关：ipconfig、ping、dir 这类命令要看输出，关掉窗口就什么都没有了。
 // 这是用户自己在搜索框里敲的命令，原样交给 cmd，不做任何过滤。
 func (a *App) RunCommand(command string) error {
+	if !a.pluginActive("ggdesk.command") {
+		return errPluginInactive
+	}
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return errors.New("命令不能为空")

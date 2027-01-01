@@ -40,6 +40,8 @@ const (
 	wmHotkeyStop  = 0x0400 + 18
 	// hotkeyID 是全局热键的编号。快捷方式自己的热键用它们在库里的 id，所以全局的挑一个够不到的大号。
 	hotkeyID             = 0xBFFF
+	hotkeyHideID         = hotkeyID - 1
+	hotkeySearchID       = hotkeyID - 2
 	pmNoRemove           = 0
 	swShow               = 5
 	swRestore            = 9
@@ -70,7 +72,7 @@ type hotkeyService struct {
 	ctx      context.Context
 
 	// 注册现状。只在热键线程上改，别的线程经 current() / registeredShortcuts() 加锁读。
-	global   string           // 当前注册着的全局热键；空串表示没有（停用，或者注册失败）
+	panel    [3]string        // 显示 / 隐藏、单独隐藏、显示并搜索
 	bindings map[int64]string // 当前注册着的快捷方式热键：快捷方式 id → 组合键
 
 	// paused 为真时什么都没注册：录制组合键期间先把自己的热键全放掉，否则按下已被自己占用的组合键会直接触发，
@@ -84,6 +86,8 @@ type hotkeyService struct {
 	// onTrigger 是全局热键按下时的动作，默认 toggleWindow；onLaunch 是某条快捷方式的热键按下时启动它。
 	// 测试里都可以换成计数器。
 	onTrigger func()
+	onHide    func()
+	onSearch  func()
 	onLaunch  func(id int64)
 
 	// summonPosition 读「唤出位置」设置（remember / cursor / center）；为空时按记住位置。
@@ -115,7 +119,7 @@ func (s *hotkeyService) start(ctx context.Context, initial string) {
 	s.started = true
 	s.ready = ready
 	s.ctx = ctx
-	s.global, s.bindings = "", map[int64]string{}
+	s.panel, s.bindings = [3]string{}, map[int64]string{}
 	s.paused, s.desired = false, hotkeyState{}
 	s.requests = make(chan hotkeyRequest, hotkeyQueueSize)
 	s.mu.Unlock()
@@ -125,13 +129,13 @@ func (s *hotkeyService) start(ctx context.Context, initial string) {
 		defer runtime.UnlockOSThread()
 
 		tid, _, _ := procGetCurrentThreadID.Call()
-		s.mu.Lock()
-		s.threadID = uint32(tid)
-		s.mu.Unlock()
 		// 先建好消息队列再放行：线程的消息队列要到第一次调用 user32 才会创建，
 		// 而 apply / stop 都靠 PostThreadMessage 投递，队列没建好时投递会悄悄失败、对方干等超时。
 		var bootstrap msgStruct
 		procPeekMessageW.Call(uintptr(unsafe.Pointer(&bootstrap)), 0, 0, 0, pmNoRemove)
+		s.mu.Lock()
+		s.threadID = uint32(tid)
+		s.mu.Unlock()
 		close(ready)
 
 		if failures := s.applyState(hotkeyState{Global: strings.TrimSpace(initial)}); failures.Global != nil {
@@ -151,9 +155,22 @@ func (s *hotkeyService) start(ctx context.Context, initial string) {
 			}
 			switch msg.message {
 			case wmHotkey:
-				if msg.wParam == hotkeyID {
-					handler()
-				} else {
+				switch msg.wParam {
+				case hotkeyID:
+					go handler()
+				case hotkeyHideID:
+					if s.onHide != nil {
+						s.onHide()
+					} else if ctx != nil {
+						wailsruntime.WindowHide(ctx)
+					}
+				case hotkeySearchID:
+					if s.onSearch != nil {
+						s.onSearch()
+					} else if ctx != nil {
+						go s.summon("search")
+					}
+				default:
 					s.launch(int64(msg.wParam))
 				}
 			case wmHotkeyApply:
@@ -229,14 +246,15 @@ func (s *hotkeyService) applyStateLocked(next hotkeyState) hotkeyFailures {
 	// 暂停期间不注册，只记下 next，恢复时照记下的装回。新出现的组合键照样到系统里试一遍（见 probeLocked），
 	// 试不通的项不记：记了恢复时会悄悄失败，而设置里已经写着它。
 	previous := s.desired
-	merged := hotkeyState{Global: next.Global, Shortcuts: cloneHotkeyBindings(previous.Shortcuts)}
+	merged := next
+	merged.Shortcuts = cloneHotkeyBindings(previous.Shortcuts)
 	if next.Shortcuts != nil {
 		merged.Shortcuts = cloneHotkeyBindings(next.Shortcuts)
 	}
 	s.desired = merged
 	failures := s.probeLocked(previous, merged)
 	if failures.Global != nil {
-		s.desired.Global = previous.Global
+		s.desired.Global, s.desired.Hide, s.desired.Search = previous.Global, previous.Hide, previous.Search
 	}
 	for id := range failures.Shortcuts {
 		if combo := previous.Shortcuts[id]; combo != "" {
@@ -252,13 +270,15 @@ func (s *hotkeyService) applyStateLocked(next hotkeyState) hotkeyFailures {
 // 这样被别的程序占着的组合键在保存当时就报错，不用等到恢复。调用方已持有锁。
 func (s *hotkeyService) probeLocked(previous, next hotkeyState) hotkeyFailures {
 	failures := hotkeyFailures{}
-	global := strings.TrimSpace(next.Global)
-	if global != "" && global != strings.TrimSpace(previous.Global) {
-		if err := registerHotkey(hotkeyID, global); err != nil {
-			failures.Global = err
-		} else {
-			procUnregisterHotKey.Call(0, hotkeyID)
+	for i, combo := range next.panel() {
+		if combo == "" || combo == previous.panel()[i] {
+			continue
 		}
+		if err := registerHotkey(hotkeyID-i, combo); err != nil {
+			failures.Global = err
+			break
+		}
+		procUnregisterHotKey.Call(0, uintptr(hotkeyID-i))
 	}
 	for id, combo := range next.Shortcuts {
 		if combo = strings.TrimSpace(combo); combo == "" || combo == strings.TrimSpace(previous.Shortcuts[id]) {
@@ -294,24 +314,25 @@ func (s *hotkeyService) installLocked(next hotkeyState) hotkeyFailures {
 		next.Shortcuts = s.bindings
 	}
 	// 记下这次想要的状态，暂停后恢复时照它装回；没装上的项随后改成实际留着的那个值。
-	s.desired = hotkeyState{Global: next.Global, Shortcuts: cloneHotkeyBindings(next.Shortcuts)}
-
-	nextGlobal := strings.TrimSpace(next.Global)
-	if nextGlobal != s.global {
-		previous := s.global
-		procUnregisterHotKey.Call(0, hotkeyID)
-		s.global = ""
-		if err := registerHotkey(hotkeyID, nextGlobal); err != nil {
-			failures.Global = err
-			s.desired.Global = previous
-			if previous != "" {
-				s.global = previous
-				_ = registerHotkey(hotkeyID, previous)
-			}
-		} else {
-			s.global = nextGlobal
+	s.desired = next
+	s.desired.Shortcuts = cloneHotkeyBindings(next.Shortcuts)
+	for i, combo := range next.panel() {
+		previous := s.panel[i]
+		if combo == previous {
+			continue
 		}
+		id := hotkeyID - i
+		procUnregisterHotKey.Call(0, uintptr(id))
+		if err := registerHotkey(id, combo); err != nil {
+			failures.Global = errors.Join(failures.Global, err)
+			combo = previous
+			if registerHotkey(id, previous) != nil {
+				combo = ""
+			}
+		}
+		s.panel[i] = combo
 	}
+	s.desired.Global, s.desired.Hide, s.desired.Search = s.panel[0], s.panel[1], s.panel[2]
 
 	// 先处理「改了」和「没了」的，再处理新加的。
 	for id, previous := range s.bindings {
@@ -374,11 +395,13 @@ func (s *hotkeyService) releaseAll() {
 
 // unregisterAllLocked 注销全部热键并清空注册现状。调用方已持有锁。
 func (s *hotkeyService) unregisterAllLocked() {
-	procUnregisterHotKey.Call(0, hotkeyID)
+	for i := range s.panel {
+		procUnregisterHotKey.Call(0, uintptr(hotkeyID-i))
+	}
 	for id := range s.bindings {
 		procUnregisterHotKey.Call(0, uintptr(id))
 	}
-	s.global, s.bindings = "", map[int64]string{}
+	s.panel, s.bindings = [3]string{}, map[int64]string{}
 }
 
 // apply 请求热键线程把注册状态切换成 state，等它执行完再返回哪几项没成。
@@ -474,7 +497,7 @@ func (s *hotkeyService) stop() {
 func (s *hotkeyService) current() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.global
+	return s.panel[0]
 }
 
 // registeredShortcuts 返回当前注册着的快捷方式热键的副本。
@@ -520,11 +543,15 @@ func (s *hotkeyService) toggleWindow() {
 			}
 		}
 	}
+	s.summon("panel")
+}
+
+func (s *hotkeyService) summon(action string) {
 	position := ""
 	if s.summonPosition != nil {
 		position = s.summonPosition()
 	}
-	showMainWindow(ctx, position)
+	showMainWindowFor(s.ctx, position, action)
 }
 
 // showMainWindow 把主窗口叫到前台，不管它现在是隐藏着、最小化着还是被别的窗口压着。
@@ -532,6 +559,10 @@ func (s *hotkeyService) toggleWindow() {
 // 无条件 SW_RESTORE 会把最大化的窗口打回普通大小。
 // position 是「唤出位置」（见 popupWindowPosition）；空串或 remember 时窗口留在原来的位置。
 func showMainWindow(ctx context.Context, position string) {
+	showMainWindowFor(ctx, position, "")
+}
+
+func showMainWindowFor(ctx context.Context, position, action string) {
 	if ctx == nil {
 		return
 	}
@@ -550,5 +581,5 @@ func showMainWindow(ctx context.Context, position string) {
 	}
 	// WebView2 还没拿到过键盘焦点时补一次，否则唤出后打字没反应。
 	ensureWebViewFocus()
-	wailsruntime.EventsEmit(ctx, "window:shown")
+	wailsruntime.EventsEmit(ctx, "window:shown", action)
 }

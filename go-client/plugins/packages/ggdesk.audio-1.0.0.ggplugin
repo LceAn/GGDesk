@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.audio",
+  "version": "1.0.0",
+  "name": "音量控制",
+  "author": "GGDesk",
+  "summary": "调节 Windows 默认播放设备的音量，快速切换静音。",
+  "tool": "audio",
+  "features": [
+    "主音量",
+    "静音切换"
+  ]
+}

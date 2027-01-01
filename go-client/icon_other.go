@@ -11,7 +11,7 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType, name string) string {
 func warmIconSources() {}
 
 // invalidateIconCache 非 Windows 无图标缓存，空实现。
-func (a *App) invalidateIconCache(targets []string) {}
+func (a *App) invalidateIconCache(targets []string) error { return nil }
 
 // clearIconMemoryCache 非 Windows 无图标缓存，空实现。
 func clearIconMemoryCache() {}

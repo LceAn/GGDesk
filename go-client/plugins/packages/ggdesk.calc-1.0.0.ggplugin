@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.calc",
+  "version": "1.0.0",
+  "name": "计算与换算",
+  "author": "GGDesk",
+  "summary": "在搜索框计算算式，换算长度、温度等单位，复制结果。",
+  "tool": "calc",
+  "features": [
+    "计算器",
+    "单位换算"
+  ]
+}

@@ -1,0 +1,108 @@
+.is-bluetooth .wgt-panel {
+  --charge: #18ba5e;
+  --track: color-mix(in srgb, var(--muted) 24%, transparent);
+  border-radius: 20px;
+}
+.is-dark .is-bluetooth [data-finish=glass],
+.is-bluetooth [data-finish=ink],
+.is-bluetooth [data-finish=clear] { --charge: #41de7c; }
+.is-bluetooth [data-finish=clear] { --track: #ffffff47; }
+.is-bluetooth [data-finish=solid] { border-radius: 12px; }
+.is-bluetooth [data-finish=ink] { border-radius: 15px; }
+.wgt-bt-empty {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.wgt-bt-empty svg {
+  color: var(--blue);
+  background: var(--face);
+  border-radius: 50%;
+  padding: 11px;
+  width: 54px;
+  height: 54px;
+}
+.wgt-bt-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.wgt-bt-head > svg { color: var(--blue); height: 18px; width: 18px; }
+.wgt-bt-head small { margin-left: auto; }
+.wgt-bt-head button {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+  padding: 4px;
+  font-size: 11px;
+  color: var(--blue);
+  background: var(--face);
+  cursor: pointer;
+}
+.wgt-bt-head button svg { width: 12px; height: 12px; }
+.wgt-bt-devices {
+  flex: 1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+.wgt-bt-device {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+}
+.wgt-bt-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(94%, 74px);
+  aspect-ratio: 1;
+  margin-bottom: 4px;
+  color: var(--charge);
+}
+.wgt-bt-ring > svg:first-child { width: 100%; height: 100%; }
+.wgt-bt-ring .lucide { position: absolute; width: 54%; height: 54%; color: var(--ink); stroke-width: 2; }
+.wgt-bt-track { stroke: var(--track); }
+.wgt-bt-device[data-level=critical] { --charge: #f64a45; }
+.wgt-bt-device[data-level=critical] .lucide { color: var(--charge); }
+.wgt-bt-device[data-level=low] { --charge: #f19b1d; }
+.wgt-bt-device[data-level=unknown] .lucide { color: var(--muted); }
+.wgt-bt-device strong { grid-row: 2; font: 600 clamp(16px, 5.5cqw, 21px)/1.25 "Segoe UI", var(--font); }
+.wgt-bt-device[data-level=unknown] strong { font-size: 12px; line-height: 22px; }
+.wgt-bt-device bdi {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wgt-bt-devices.is-single .wgt-bt-device {
+  grid-template-columns: min(40%, 104px) minmax(0, 1fr);
+  grid-template-rows: 40% 60%;
+  height: min(110px, 38cqw);
+  gap: 0 9%;
+  justify-items: start;
+  padding-inline: 4%;
+}
+.is-single .wgt-bt-ring { grid-row: 1 / 3; margin: 0; width: 100%; }
+.is-single .wgt-bt-device bdi { align-self: end; font-size: 14px; }
+.is-single .wgt-bt-device strong { grid-column: 2; align-self: start; font-size: clamp(25px, 11cqw, 42px); }
+.is-single .wgt-bt-device[data-level=unknown] strong { font-size: 19px; line-height: 1.8; }
+@container (width < 280px) {
+  .wgt-bt-head { gap: 3px; font-size: 13px; }
+  .wgt-bt-head small { font-size: 11px; }
+  .wgt-bt-devices { gap: 3px; }
+}

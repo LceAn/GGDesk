@@ -1,0 +1,456 @@
+[
+  {
+    "id": "ggdesk.panels",
+    "version": "1.0.0",
+    "name": "桌面格子",
+    "author": "GGDesk",
+    "summary": "将常用快捷方式和不同类型的文件分开摆在桌面。",
+    "sha256": "d0ac8a1871a3848c7ffedfd673f0a19ab098b602e3feb9e48f0788d61dfb5f1a",
+    "permissions": [
+      "desktop",
+      "shortcuts",
+      "files",
+      "arrange"
+    ],
+    "titles": [
+      "最近使用",
+      "已置顶",
+      "文档",
+      "图片",
+      "影音",
+      "压缩包",
+      "文件夹"
+    ],
+    "size": 1715
+  },
+  {
+    "id": "ggdesk.widgets",
+    "version": "1.0.0",
+    "name": "桌面小组件",
+    "author": "GGDesk",
+    "summary": "在桌面查看时间、农历、节日、天气和已连接蓝牙设备的电量。",
+    "sha256": "979a1e5d323f2962949d20e4d8f7fcaa435d2c1aa425eda5d5e474f9a4e63be7",
+    "permissions": [
+      "desktop",
+      "weather",
+      "bluetooth"
+    ],
+    "titles": [
+      "时钟",
+      "万年历",
+      "天气",
+      "蓝牙电量"
+    ],
+    "size": 583
+  },
+  {
+    "tool": "ai",
+    "id": "ggdesk.ai",
+    "version": "1.0.0",
+    "name": "智能分类与筛选",
+    "author": "GGDesk",
+    "summary": "使用本地或远程模型按名称分类，检查扫描结果中的辅助程序。",
+    "sha256": "973a2d13017f2c717a0b2c443f29957c39f804a89355182b3c7f11ffb6b0a2f1",
+    "permissions": [
+      "ai"
+    ],
+    "titles": [
+      "模型连接",
+      "批量分类",
+      "提示词管理",
+      "扫描建议",
+      "分类缓存"
+    ],
+    "size": 355
+  },
+  {
+    "tool": "archive",
+    "id": "ggdesk.archive",
+    "version": "1.0.0",
+    "name": "快捷方式归档",
+    "author": "GGDesk",
+    "summary": "保留生成的快捷方式副本，按批次校验、还原或删除归档。",
+    "sha256": "f220627d05ef60d6c3ed52282913e74e25ad3556117d099a000c51e0e9f0ca76",
+    "permissions": [
+      "archive"
+    ],
+    "titles": [
+      "自动归档",
+      "完整性校验",
+      "按批恢复"
+    ],
+    "size": 316
+  },
+  {
+    "tool": "audio",
+    "id": "ggdesk.audio",
+    "version": "1.0.0",
+    "name": "音量控制",
+    "author": "GGDesk",
+    "summary": "调节 Windows 默认播放设备的音量，快速切换静音。",
+    "sha256": "a8cc759897ff71f13cb099d3548d330f075f6ebeac55a45b2fdb2f4a310e64ae",
+    "permissions": [
+      "volume"
+    ],
+    "titles": [
+      "主音量",
+      "静音切换"
+    ],
+    "size": 268
+  },
+  {
+    "tool": "bookmarks",
+    "id": "ggdesk.bookmarks",
+    "version": "1.0.0",
+    "name": "浏览器书签",
+    "author": "GGDesk",
+    "summary": "将浏览器导出的收藏夹带进搜索，按标题、地址或文件夹查找。",
+    "sha256": "37a77752f565813eadf05ed13c018bc8630808abfa605ecff9dd064689824c52",
+    "permissions": [
+      "bookmarks",
+      "browser"
+    ],
+    "titles": [
+      "导入与去重",
+      "搜索书签",
+      "打开网页"
+    ],
+    "size": 323
+  },
+  {
+    "tool": "calc",
+    "id": "ggdesk.calc",
+    "version": "1.0.0",
+    "name": "计算与换算",
+    "author": "GGDesk",
+    "summary": "在搜索框计算算式，换算长度、温度等单位，复制结果。",
+    "sha256": "60f9ef874006daf2c5f2c49e96f6c4bddd216c7f2cd95abb8f29daffa3b0d408",
+    "permissions": [
+      "copy"
+    ],
+    "titles": [
+      "计算器",
+      "单位换算"
+    ],
+    "size": 278
+  },
+  {
+    "tool": "clipboard",
+    "id": "ggdesk.clipboard",
+    "version": "1.0.0",
+    "name": "剪贴板历史",
+    "author": "GGDesk",
+    "summary": "按需查看系统保留的文本，在本机搜索和再次复制。",
+    "sha256": "b72640cd876f88b9fdbca2bea757274a972b739bae9230f08f6ee7c110ad1948",
+    "permissions": [
+      "clipboard"
+    ],
+    "titles": [
+      "系统历史",
+      "文本收藏",
+      "复制文本"
+    ],
+    "size": 305
+  },
+  {
+    "tool": "collections",
+    "id": "ggdesk.collections",
+    "version": "1.0.0",
+    "name": "标签与文件夹",
+    "author": "GGDesk",
+    "summary": "给同一个应用添加多个标签，按标签查找，或按程序所在的文件夹浏览。",
+    "sha256": "7cfe64d64b3201dc3fb9c20f7f2f3506c9193a3ed3f3778c06ddbf2839f4e1ed",
+    "permissions": [
+      "collections"
+    ],
+    "titles": [
+      "标签管理",
+      "标签搜索",
+      "文件夹视图"
+    ],
+    "size": 342
+  },
+  {
+    "tool": "command",
+    "id": "ggdesk.command",
+    "version": "1.0.0",
+    "name": "运行命令",
+    "author": "GGDesk",
+    "summary": "在搜索框提交命令，由 Windows 命令提示符执行。",
+    "sha256": "b3f8560d64845aefa186f2f7f346cfdc601d24904ad2e1883b05ec17cca29955",
+    "permissions": [
+      "shell"
+    ],
+    "titles": [
+      "运行命令"
+    ],
+    "size": 252
+  },
+  {
+    "tool": "corners",
+    "id": "ggdesk.corners",
+    "version": "1.0.0",
+    "name": "鼠标边角",
+    "author": "GGDesk",
+    "summary": "让鼠标停在屏幕角落，呼出面板、显示桌面或执行其他动作。",
+    "sha256": "cee169c2a8ae9cd683e16816684efb3cc01dfbf57a72715af216c7ef39bde1ec",
+    "permissions": [
+      "corners"
+    ],
+    "titles": [
+      "四角触发",
+      "停留时间",
+      "屏幕动作"
+    ],
+    "size": 310
+  },
+  {
+    "tool": "customize",
+    "id": "ggdesk.customize",
+    "version": "1.0.0",
+    "name": "快捷方式增强",
+    "author": "GGDesk",
+    "summary": "为单个快捷方式替换图标、指定工作目录，也可显示来源标记。",
+    "sha256": "d6eb71480fe42d7e22050177247d51278d64b336d11c918ff9977bea13c7b79f",
+    "permissions": [
+      "customize"
+    ],
+    "titles": [
+      "自定义图标",
+      "工作目录",
+      "来源标记"
+    ],
+    "size": 326
+  },
+  {
+    "tool": "edge",
+    "id": "ggdesk.edge",
+    "version": "1.0.0",
+    "name": "边缘启动栏",
+    "author": "GGDesk",
+    "summary": "鼠标停在屏幕左侧或右侧时，展开常用、最近、置顶或指定分类的快捷方式。",
+    "sha256": "002761c8bd36c082a0a8490ce0b54866d9b81fd5f9fc8b081d04d0a7649728d5",
+    "permissions": [
+      "edge"
+    ],
+    "titles": [
+      "左右边缘",
+      "停留时间",
+      "选择来源"
+    ],
+    "size": 328
+  },
+  {
+    "tool": "files",
+    "id": "ggdesk.files",
+    "version": "1.0.0",
+    "name": "文件搜索",
+    "author": "GGDesk",
+    "summary": "使用本机 Everything 索引搜索文件和文件夹。",
+    "sha256": "2577b54e37f92d1d29e15a0e97c436cd19d25d6f220ff79930855524f85ee48c",
+    "permissions": [
+      "everything"
+    ],
+    "titles": [
+      "本机文件索引",
+      "打开文件",
+      "定位文件"
+    ],
+    "size": 288
+  },
+  {
+    "tool": "insights",
+    "id": "ggdesk.insights",
+    "version": "1.0.0",
+    "name": "使用统计与智能排序",
+    "author": "GGDesk",
+    "summary": "查看常用应用与分类排行，按启动次数和最近使用时间调整顺序。",
+    "sha256": "d9f6808580277e317f6abeac4aa8c06ba39645c11b41e3fe72cf2c116e260b5c",
+    "permissions": [
+      "shortcuts"
+    ],
+    "titles": [
+      "启动排行",
+      "活跃分类",
+      "智能排序"
+    ],
+    "size": 333
+  },
+  {
+    "tool": "language",
+    "id": "ggdesk.language",
+    "version": "1.0.0",
+    "name": "界面语言",
+    "author": "GGDesk",
+    "summary": "在简体中文与 English 之间切换，保留原始分类和快捷方式名称。",
+    "sha256": "7731244cd894ba21e4733df966f10f74857a1d68585f6f5c79fd4fada387ecb9",
+    "permissions": [
+      "localprefs"
+    ],
+    "titles": [
+      "简体中文",
+      "English"
+    ],
+    "size": 290
+  },
+  {
+    "tool": "monitor",
+    "id": "ggdesk.monitor",
+    "version": "1.0.0",
+    "name": "系统监视",
+    "author": "GGDesk",
+    "summary": "查看 CPU、物理内存和开机时长，也可固定到桌面。",
+    "sha256": "9938a56d887a37f9ee711b984418a8ee455ccbfd87ecb5217452ec54edfb5e72",
+    "permissions": [
+      "metrics",
+      "desktop"
+    ],
+    "titles": [
+      "处理器使用率",
+      "内存占用",
+      "运行时间",
+      "系统监视"
+    ],
+    "size": 409
+  },
+  {
+    "tool": "notes",
+    "id": "ggdesk.notes",
+    "version": "1.0.0",
+    "name": "便签与待办",
+    "author": "GGDesk",
+    "summary": "记录想法和截止日期，分别放到桌面，随手完成待办。",
+    "sha256": "1c21299fad764c8d741e97b31785e87152a1b2b78535a137ffc066e71b2e3458",
+    "permissions": [
+      "notes",
+      "desktop"
+    ],
+    "titles": [
+      "置顶",
+      "到期提醒标记",
+      "便签",
+      "待办"
+    ],
+    "size": 459
+  },
+  {
+    "tool": "portable",
+    "id": "ggdesk.portable",
+    "version": "1.0.0",
+    "name": "规则与图标缓存",
+    "author": "GGDesk",
+    "summary": "预览、导入和导出扫描规则，查看或清理程序图标缓存。",
+    "sha256": "9c3007196208582204d2c885fa45cfa44ed096688eea26ebaa32f11e6f9f703f",
+    "permissions": [
+      "portable"
+    ],
+    "titles": [
+      "规则迁移",
+      "缓存管理"
+    ],
+    "size": 295
+  },
+  {
+    "tool": "runas",
+    "id": "ggdesk.runas",
+    "version": "1.0.0",
+    "name": "以其他用户身份运行",
+    "author": "GGDesk",
+    "summary": "从快捷方式的右键菜单打开 Windows 账户选择窗口。",
+    "sha256": "7cc8f5debd0365af25e8176dd1136c1e18b60fdaefe6d55c2366bede0b89eb0c",
+    "permissions": [
+      "credentials"
+    ],
+    "titles": [
+      "切换运行身份"
+    ],
+    "size": 272
+  },
+  {
+    "tool": "switcher",
+    "id": "ggdesk.switcher",
+    "version": "1.0.0",
+    "name": "窗口切换",
+    "author": "GGDesk",
+    "summary": "在已打开的窗口中按标题和进程名查找并切换。",
+    "sha256": "4f277c4410bb3434e9aebb7fdf67c5a3701396c7c1970b48e5c413138edd0077",
+    "permissions": [
+      "windows"
+    ],
+    "titles": [
+      "搜索窗口",
+      "切换窗口"
+    ],
+    "size": 274
+  },
+  {
+    "tool": "system",
+    "id": "ggdesk.system",
+    "version": "1.0.0",
+    "name": "系统命令",
+    "author": "GGDesk",
+    "summary": "把 Windows 设置、系统工具与电源操作加到快捷页。",
+    "sha256": "63bec64eec20dd1bfbf6b84f540f78541e2e65d9026d289ee497235cce7f9a73",
+    "permissions": [
+      "system"
+    ],
+    "titles": [
+      "系统工具",
+      "电源操作",
+      "系统设置"
+    ],
+    "size": 293
+  },
+  {
+    "tool": "taskbar",
+    "id": "ggdesk.taskbar",
+    "version": "1.0.0",
+    "name": "任务栏固定",
+    "author": "GGDesk",
+    "summary": "在快捷方式右键菜单中固定或取消固定到 Windows 任务栏。",
+    "sha256": "e4aefe5201a10ee327c102705aaed3cc6b84b347e4a25e308b35ccb1366bc13f",
+    "permissions": [
+      "taskbar"
+    ],
+    "titles": [
+      "固定",
+      "取消固定"
+    ],
+    "size": 281
+  },
+  {
+    "tool": "updates",
+    "id": "ggdesk.updates",
+    "version": "1.0.0",
+    "name": "自动检查更新",
+    "author": "GGDesk",
+    "summary": "定期查看 GitHub 上的新版本，只在有更新时提示。手动检查始终可用。",
+    "sha256": "b43e0e104de8c0a4e38aa3e75dee3eefdab672cd266b08f0fc6523879a175de1",
+    "permissions": [
+      "releases"
+    ],
+    "titles": [
+      "后台检查",
+      "新版本提醒"
+    ],
+    "size": 310
+  },
+  {
+    "tool": "web",
+    "id": "ggdesk.web",
+    "version": "1.0.0",
+    "name": "网页搜索",
+    "author": "GGDesk",
+    "summary": "按关键词跳转到常用网站，或通过所选搜索引擎查询。",
+    "sha256": "e1f4b7456ac5b423d9ff71ef100964e0d38b8e88f07c9f4f029ca5e15b9eb806",
+    "permissions": [
+      "websearch"
+    ],
+    "titles": [
+      "关键词搜索",
+      "网址直达",
+      "搜索引擎"
+    ],
+    "size": 296
+  }
+]

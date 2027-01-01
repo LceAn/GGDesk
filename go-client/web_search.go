@@ -80,6 +80,9 @@ func searchKeywords(name, aliases string) []string {
 
 // ListWebSearches 列出全部关键字搜索，供搜索框匹配「关键字 内容」。
 func (a *App) ListWebSearches() ([]WebSearch, error) {
+	if !a.pluginActive("ggdesk.web") {
+		return nil, errPluginInactive
+	}
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
@@ -132,6 +135,9 @@ func normalizeSearchKeyword(keyword string) (string, error) {
 // AddWebSearch 添加一条关键字搜索：一条网址带 {q} 的网页快捷方式，别名就是关键字。
 // 名称留空时用关键字当名称。
 func (a *App) AddWebSearch(name, keyword, target string) (Shortcut, error) {
+	if !a.pluginActive("ggdesk.web") {
+		return Shortcut{}, errPluginInactive
+	}
 	if err := a.ensureDB(); err != nil {
 		return Shortcut{}, err
 	}

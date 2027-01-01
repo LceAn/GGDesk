@@ -36,3 +36,21 @@ test("persisted sort and hints remain understandable", () => {
   assert.match(smartHint(rows[1]), /10 次/);
   assert.match(smartHint(rows[3]), /尚未使用/);
 });
+
+test("recent order survives a settings reload without pulling pins into a separate group", () => {
+  assert.ok(validSort("recent"));
+  const result = launcherSections(rows, { ...state, sortBy: "recent" });
+  assert.deepEqual(result.items, rows);
+  assert.equal(result.sections.length, 1);
+});
+
+test("the desktop snapshot groups by category except during search, manual sort or minimal mode", () => {
+  const desktop = { ...state, selectedCategory: "Windows 桌面", categories: ["工具", "办公"] };
+  const items = [{ id: 1, category: "办公" }, { id: 2, category: "工具" }, { id: 3, category: "办公" }];
+  const arrange = patch => launcherSections(items, { ...desktop, ...patch }, "Windows 桌面");
+  assert.deepEqual(arrange({}).items.map(item => item.id), [2, 1, 3]);
+  assert.deepEqual(arrange({}).sections.map(s => [s.label, s.count]), [["工具", 1], ["办公", 2]]);
+  for (const patch of [{ query: "a" }, { sortBy: "custom" }, { layout: "minimal" }, { selectedCategory: "桌面" }]) {
+    assert.deepEqual(arrange(patch).items, items);
+  }
+});

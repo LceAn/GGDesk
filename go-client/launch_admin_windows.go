@@ -53,6 +53,18 @@ func shellExecute(verb, target, args string) error {
 
 // shellExecuteShow 同 shellExecute，由调用方决定新进程窗口的显示方式（启动固定用 SW_SHOWNORMAL）。
 func shellExecuteShow(verb, target, args string, show int32) error {
+	return shellExecuteDirectory(verb, target, args, show, "")
+}
+
+func launchInDirectory(target, args, dir string, elevated bool) error {
+	verb := "open"
+	if elevated {
+		verb = "runas"
+	}
+	return shellExecuteDirectory(verb, target, args, swShowNormal, dir)
+}
+
+func shellExecuteDirectory(verb, target, args string, show int32, directory string) error {
 	verbPtr, err := windows.UTF16PtrFromString(verb)
 	if err != nil {
 		return err
@@ -70,7 +82,10 @@ func shellExecuteShow(verb, target, args string, show int32) error {
 	var directoryPtr *uint16
 	// 网址、ms-settings: 这类 URI 与 shell: 虚拟路径没有「所在目录」，传目录反而会让解析走错分支。
 	if !looksLikeURL(target) && !isShellVirtualPath(target) && !looksLikeURI(target) {
-		if directory := filepath.Dir(target); directory != "." && directory != "" {
+		if directory == "" {
+			directory = filepath.Dir(target)
+		}
+		if directory != "." && directory != "" {
 			if directoryPtr, err = windows.UTF16PtrFromString(directory); err != nil {
 				return err
 			}

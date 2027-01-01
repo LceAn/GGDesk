@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.language",
+  "version": "1.0.0",
+  "name": "界面语言",
+  "author": "GGDesk",
+  "summary": "在简体中文与 English 之间切换，保留原始分类和快捷方式名称。",
+  "tool": "language",
+  "features": [
+    "简体中文",
+    "English"
+  ]
+}

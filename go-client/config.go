@@ -67,18 +67,25 @@ func appendListToFile(path, value string) error {
 }
 
 var defaultSettings = map[string]string{
-	"last_scan_path":  "",
-	"output_path":     "",
-	"window_geometry": "",
-	"theme":           "light",
-	"is_first_run":    "true",
+	"last_scan_path":   "",
+	"output_path":      "",
+	"window_geometry":  "",
+	"minimal_geometry": "",
+	"theme":            "light",
+	"launcher_theme":   "",
+	"is_first_run":     "true",
 	// launcher_icon_size 的默认值和界面上的滑块（36～64）对得上：以前写的是 72，界面会悄悄收成 64，
 	// 配置文件里却一直记着一个界面上调不出来的数。
-	"launcher_icon_size":   "64",
-	"launcher_show_badges": "true",
-	"launcher_sort_by":     "name",
-	"sidebar_collapsed":    "false",
-	"hotkey":               "Ctrl+Alt+G",
+	"launcher_icon_size":    "44",
+	"launcher_show_badges":  "true",
+	"launcher_sort_by":      "name",
+	"launcher_source_badge": "false",
+	"launcher_layout":       "top",
+	"hide_on_blank":         "true",
+	"sidebar_collapsed":     "false",
+	"hotkey":                "Ctrl+Alt+G",
+	"hotkey_hide":           "Ctrl+Alt+H",
+	"hotkey_search":         "Ctrl+Alt+K",
 	// hotkey_enabled 是全局热键的开关：停用只是不注册，组合键留着，随时可以再开。
 	"hotkey_enabled": "true",
 	// minimize_action 是最小化按钮的行为：taskbar 缩到任务栏，tray 收进托盘。
@@ -93,11 +100,15 @@ var defaultSettings = map[string]string{
 	"focus_running": "false",
 	// launcher_hide_labels：启动页只显示图标、不显示名称。
 	"launcher_hide_labels": "false",
+	"launcher_show_logo":   "false",
+	"launcher_keep_search": "false",
 	// search_engine：搜索框里没有匹配项时「联网搜索」用的引擎（见前端的搜索引擎表）。
 	"search_engine":           "bing",
 	"last_auto_backup":        "",
 	"scan_include_start_menu": "true",
 	"scan_include_uwp":        "false",
+	"scan_include_desktop":    "false",
+	"scan_include_links":      "true",
 	"ai_base_url":             "",
 	"ai_model":                "",
 	"ai_api_key":              "",
@@ -105,6 +116,7 @@ var defaultSettings = map[string]string{
 	"desktop_fence_enabled": defaultFenceEnabled,
 	"desktop_fence_columns": defaultFenceColumns,
 	"desktop_fence_boxes":   defaultFenceBoxes,
+	settingDesktopPanels:    "",
 	// desktop_widgets* 是桌面小组件：开了哪几个、摆在哪一角、天气城市（JSON，由桌面格子服务自己读写）。
 	"desktop_widgets":          "",
 	"desktop_widgets_position": defaultWidgetPos,
@@ -129,6 +141,7 @@ var defaultRules = map[string]string{
 	"default_check_new":      "true",
 	"default_check_existing": "false",
 	"enable_smart_root":      "true",
+	"exclude_uninstallers":   "true",
 	"enable_prog_filter":     "true",
 	"enable_bad_path":        "true",
 	"dedup_threshold":        "0.6",
@@ -191,13 +204,13 @@ func (a *App) GetSettingsBundle() (SettingsBundle, error) {
 	}, nil
 }
 
-// isBackendOwnedSetting 报告一项设置是不是只由后端的功能自己读写：桌面格子（desktop_fence_*）、鼠标边角（corner_*）。
+// isBackendOwnedSetting 报告一项设置是不是由对应功能单独写入（桌面格子、首页主题等）。
 // 它们由各自的功能在合适的时机写进配置；界面要改它们走各自的接口，不经过整个设置包。
 func isBackendOwnedSetting(key string) bool {
 	if strings.HasPrefix(key, "desktop_fence_") || strings.HasPrefix(key, "desktop_widgets") || strings.HasPrefix(key, "corner_") {
 		return true
 	}
-	return key == settingUpdateChecked
+	return key == settingUpdateChecked || key == "window_geometry" || key == "minimal_geometry" || key == "launcher_theme"
 }
 
 // preserveBackendOwnedSettings 把后端自管的几项换回磁盘上现存的值（stored）：界面保存整个设置包时，
@@ -250,38 +263,58 @@ func (a *App) SaveSettingsBundle(bundle SettingsBundle) error {
 	return hotkeyErr
 }
 
-// applyHotkeySetting 让全局热键的注册状态跟上设置。
-// 新填的组合键写成规范形式；「应该注册的热键」（看启用开关和组合键）和改动之前不一样时才去动热键线程，
-// 所以启动时没注册上的热键不会在每次保存别的设置时反复报错。
-// 和某条快捷方式自己的热键冲突、或者被别的程序占了注册不上时，把热键相关的两项回滚成改动之前的样子，
-// 不把一个不生效的热键写进 config.ini。返回的错误在设置照常保存之后交给调用方去提示。
-func (a *App) applyHotkeySetting(settings, stored map[string]string) error {
-	var hotkeyErr error
-	if combo := strings.TrimSpace(settings["hotkey"]); combo != "" && combo != strings.TrimSpace(stored["hotkey"]) {
-		if canonical, err := normalizeHotkey(combo); err == nil {
-			settings["hotkey"] = canonical
-		} else {
-			hotkeyErr = err
-			settings["hotkey"] = stored["hotkey"]
+// 对面板的三个键位统一校验。任一组合不可用时，配置和已注册的键一起回到原值。
+func (a *App) applyHotkeySetting(settings, stored map[string]string) (err error) {
+	defer func() {
+		if err != nil {
+			settings["hotkey_enabled"] = stored["hotkey_enabled"]
+			for _, key := range panelKeySettings {
+				settings[key] = stored[key]
+			}
 		}
-	}
-	desired, previous := desiredGlobalHotkey(settings), desiredGlobalHotkey(stored)
-	if hotkeyErr != nil || desired == previous || a.hotkey == nil || !a.hotkey.isStarted() {
-		return hotkeyErr
-	}
-	if desired != "" {
-		if name, taken := a.shortcutHotkeyOwner(desired, 0); taken {
-			hotkeyErr = fmt.Errorf("热键 %s 已经分给了“%s”，请先改掉它的热键", desired, name)
+	}()
+	for _, key := range panelKeySettings {
+		combo := strings.TrimSpace(settings[key])
+		if combo != "" && combo != stored[key] {
+			if combo, err = normalizeHotkey(combo); err != nil {
+				return err
+			}
 		}
+		settings[key] = combo
 	}
-	if hotkeyErr == nil {
-		hotkeyErr = a.hotkey.set(desired)
-	}
-	if hotkeyErr == nil {
+	desired, previous := desiredPanelKeys(settings), desiredPanelKeys(stored)
+	if desired.panel() == previous.panel() {
 		return nil
 	}
-	settings["hotkey"], settings["hotkey_enabled"] = stored["hotkey"], stored["hotkey_enabled"]
-	return hotkeyErr
+	used := map[string]string{}
+	for i, combo := range desired.panel() {
+		if combo == "" {
+			continue
+		}
+		key, err := normalizeHotkey(combo)
+		if err != nil {
+			return err
+		}
+		if other := used[key]; other != "" {
+			return fmt.Errorf("「%s」与「%s」的热键相同，请换一个组合", panelKeyLabels[i], other)
+		}
+		used[key] = panelKeyLabels[i]
+		if name, taken := a.shortcutHotkeyOwner(key, 0); taken {
+			return fmt.Errorf("热键 %s 已经分给了“%s”，请先改掉它的热键", key, name)
+		}
+	}
+	if a.hotkey == nil || !a.hotkey.isStarted() {
+		return nil
+	}
+	failed, err := a.hotkey.apply(desired)
+	if err != nil {
+		return err
+	}
+	if failed.Global != nil {
+		_, _ = a.hotkey.apply(previous)
+		return failed.Global
+	}
+	return nil
 }
 
 func loadINI(path string) (map[string]map[string]string, error) {
@@ -336,6 +369,10 @@ func loadINI(path string) (map[string]map[string]string, error) {
 }
 
 func saveINI(path string, data map[string]map[string]string) error {
+	return os.WriteFile(path, encodeINI(data), 0644)
+}
+
+func encodeINI(data map[string]map[string]string) []byte {
 	var builder strings.Builder
 	for _, section := range []string{"Settings", "Rules"} {
 		builder.WriteString("[")
@@ -354,7 +391,7 @@ func saveINI(path string, data map[string]map[string]string) error {
 		}
 		builder.WriteString("\n")
 	}
-	return os.WriteFile(path, []byte(builder.String()), 0644)
+	return []byte(builder.String())
 }
 
 func mergeDefaults(value, defaults map[string]string) map[string]string {

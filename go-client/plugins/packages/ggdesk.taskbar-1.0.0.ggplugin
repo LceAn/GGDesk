@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.taskbar",
+  "version": "1.0.0",
+  "name": "任务栏固定",
+  "author": "GGDesk",
+  "summary": "在快捷方式右键菜单中固定或取消固定到 Windows 任务栏。",
+  "tool": "taskbar",
+  "features": [
+    "固定",
+    "取消固定"
+  ]
+}

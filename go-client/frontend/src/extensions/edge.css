@@ -1,0 +1,82 @@
+.ext-edge {
+  color: var(--text);
+  font-size: 13px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.ext-edge .edge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ext-edge .edge-row:first-child { padding-top: 2px; color: var(--text-strong); font-weight: 600; }
+.ext-edge .edge-row[hidden] { display: none; }
+.ext-edge .edge-row > :first-child { flex: none; }
+.ext-edge .edge-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+  width: min(100%, 206px);
+  padding: 3px;
+  background: var(--glass-body) var(--surface);
+  box-shadow: var(--glass-inset);
+  border-radius: 8px;
+}
+.ext-edge .edge-source {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 416px);
+}
+.ext-edge .edge-options button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  min-width: 0;
+  padding: 5px 3px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text);
+  border-radius: 6px;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+.ext-edge .edge-options button:hover { background: var(--surface-strong); }
+.ext-edge .edge-options button[aria-pressed=true] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.ext-edge .edge-options svg { flex: none; width: 15px; height: 15px; }
+.ext-edge .edge-side button[value=right] svg { transform: scaleX(-1); }
+.ext-edge .edge-delay {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6em;
+  gap: 10px;
+  width: min(100%, 330px);
+  align-items: center;
+}
+.ext-edge .edge-delay output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+#app .main-settings .ext-edge input[type=range] { width: 100%; min-width: 0; margin: 0; }
+#app .main-settings .ext-edge select { height: 34px; width: min(100%, 260px); min-width: 0; text-overflow: ellipsis; }
+.ext-edge [role=status] { margin: 10px 0 0; font-size: 12px; color: var(--danger); overflow-wrap: anywhere; }
+
+@container (max-width: 510px) {
+  .ext-edge .edge-source { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 206px); }
+}
+@container (max-width: 330px) {
+  .ext-edge .edge-row:not(:first-child) { flex-direction: column; align-items: stretch; gap: 7px; }
+  .ext-edge .edge-options, #app .main-settings .ext-edge select { width: 100%; }
+}
+@container (max-width: 205px) {
+  .ext-edge .edge-options button { flex-direction: column; gap: 3px; }
+}

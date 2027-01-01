@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.bookmarks",
+  "version": "1.0.0",
+  "name": "浏览器书签",
+  "author": "GGDesk",
+  "summary": "将浏览器导出的收藏夹带进搜索，按标题、地址或文件夹查找。",
+  "tool": "bookmarks",
+  "features": [
+    "导入与去重",
+    "搜索书签",
+    "打开网页"
+  ]
+}

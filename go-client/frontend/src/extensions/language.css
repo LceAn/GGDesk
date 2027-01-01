@@ -1,0 +1,96 @@
+.gg-language {
+  max-width: 540px;
+  min-width: 0;
+  color: var(--text);
+}
+.gg-language h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 600;
+}
+.gg-language h2 svg { color: var(--text-muted); }
+.gg-language-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+}
+#app .gg-language-options button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 10px 14px;
+  background: var(--surface);
+  background-image: var(--glass-body);
+  box-shadow: var(--glass-inset);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  text-align: left;
+  color: var(--text-strong);
+  font: 600 14px/1.4 var(--font);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#app .gg-language-options button:hover { border-color: var(--accent); }
+#app .gg-language-options button[aria-pressed=true] {
+  background-color: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+.gg-language-options [aria-pressed=false] svg { visibility: hidden; }
+.gg-language-options small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Keep the host's work container and breakpoints. Only change English UI. */
+html[lang="en-US"] #app .shortcut-menu { width: min(270px, calc(100% - 16px)); }
+html[lang="en-US"] #app .shortcut-menu button > span:nth-child(2) { overflow-wrap: anywhere; }
+html[lang="en-US"] #app .shortcut-menu-note { max-width: 105px; overflow: hidden; text-overflow: ellipsis; }
+html[lang="en-US"] #app .shortcut-dialog-card {
+  max-height: calc(100vh - 40px);
+  min-width: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+html[lang="en-US"] #app :is(.shortcut-dialog-actions, .welcome-actions, .ht-preview-actions) { flex-wrap: wrap; }
+html[lang="en-US"] #app .toast { max-width: min(440px, calc(100% - 40px)); overflow-wrap: anywhere; }
+html[lang="en-US"] #app .desktop-visibility[data-unavailable]::after { content: "Unavailable"; }
+html[lang="en-US"] #app .ht-tabs button { flex: 1 1 auto; }
+html[lang="en-US"] #app .ht-segments button { flex: 1 1 auto; padding-inline: 5px; }
+html[lang="en-US"] #app .view-scan :is(.scan-source-options, .scan-selection, .scan-tabs) { flex-wrap: wrap; height: auto; }
+html[lang="en-US"] #app .scan-result-item .status { padding-inline: 4px; gap: 3px; }
+html[lang="en-US"] #app .settings-col .stack label { overflow-wrap: anywhere; }
+html[lang="en-US"] #app .view-scan .scan-result-source { white-space: normal; overflow-wrap: anywhere; }
+html[lang="en-US"] #app .main-settings:not(.view-extension,.view-plugins) :is(.panel-heading, .action-dock, .action-dock-actions) {
+  flex-wrap: wrap;
+}
+@container work (max-width: 770px) {
+  html[lang="en-US"] #app .view-scan .scan-results-heading { display: grid; grid-template-columns: minmax(0, 1fr); }
+  html[lang="en-US"] #app .view-scan .scan-query { width: 100%; }
+  html[lang="en-US"] #app .settings-content .panel-heading > div { min-width: 0; }
+}
+@container work (max-width: 530px) {
+  html[lang="en-US"] #app .view-scan :is(.page-header, .page-header-actions, .scan-footer-actions, .scan-path-line) {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  html[lang="en-US"] #app .view-scan .scan-output-link { max-width: 100%; }
+  html[lang="en-US"] #app .view-scan .scan-source { padding-inline: 7px; }
+  html[lang="en-US"] #app .settings-content .ht-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html[lang="en-US"] #app .ht-row:has(.ht-segments) { flex-wrap: wrap; gap: 4px; }
+  html[lang="en-US"] #app .ht-segments { flex-basis: 100%; }
+}
+@media (max-width: 480px) {
+  html[lang="en-US"] #app .help-group dl { grid-template-columns: minmax(0, 1fr); }
+  html[lang="en-US"] #app .help-group dd { margin-bottom: 6px; }
+}

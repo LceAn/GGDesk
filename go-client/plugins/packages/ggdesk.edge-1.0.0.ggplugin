@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.edge",
+  "version": "1.0.0",
+  "name": "边缘启动栏",
+  "author": "GGDesk",
+  "summary": "鼠标停在屏幕左侧或右侧时，展开常用、最近、置顶或指定分类的快捷方式。",
+  "tool": "edge",
+  "features": [
+    "左右边缘",
+    "停留时间",
+    "选择来源"
+  ]
+}

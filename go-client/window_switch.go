@@ -22,11 +22,17 @@ var (
 
 // ListOpenWindows 列出当前开着的、可以切过去的窗口（和 Alt+Tab 一致）。
 func (a *App) ListOpenWindows() []OpenWindow {
+	if !a.pluginActive("ggdesk.switcher") {
+		return nil
+	}
 	return listOpenWindows()
 }
 
 // ActivateWindow 把列表里的某一扇窗口叫到前台（最小化着的先还原）。
 func (a *App) ActivateWindow(hwnd int64) error {
+	if !a.pluginActive("ggdesk.switcher") {
+		return errPluginInactive
+	}
 	if hwnd <= 0 {
 		return errors.New("没有指定要切换到的窗口")
 	}

@@ -300,7 +300,7 @@ func (a *App) GetBrokenShortcuts() (BrokenReport, error) {
 	live := map[string]bool{}
 	known := false
 	for _, s := range shortcuts {
-		if s.SourceType == "url" || s.SourceType == "system" {
+		if s.SourceType == "url" || s.SourceType == "system" || s.SourceType == "desktop_shell" {
 			continue // 网页地址无从校验；系统命令不指向文件。
 		}
 		if s.SourceType == "uwp" {
@@ -398,6 +398,9 @@ func (a *App) CheckShortcutTarget(id int64) (TargetCheck, error) {
 }
 
 func checkShortcutTarget(s Shortcut) TargetCheck {
+	if s.SourceType == "desktop_shell" {
+		return TargetCheck{OK: isShellVirtualPath(s.ExePath), Reason: "system"}
+	}
 	if s.SourceType == "url" {
 		return TargetCheck{OK: true, Reason: "url"}
 	}
@@ -864,6 +867,7 @@ func (a *App) GetDataStats() (DataStats, error) {
 // ResetWindowPosition 清除记住的几何并居中，救回跑到屏幕外的窗口。
 func (a *App) ResetWindowPosition() error {
 	a.saveSettingValue("window_geometry", "")
+	a.saveSettingValue("minimal_geometry", "")
 	if a.ctx != nil {
 		wailsruntime.WindowCenter(a.ctx)
 	}

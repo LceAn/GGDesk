@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.portable",
+  "version": "1.0.0",
+  "name": "规则与图标缓存",
+  "author": "GGDesk",
+  "summary": "预览、导入和导出扫描规则，查看或清理程序图标缓存。",
+  "tool": "portable",
+  "features": [
+    "规则迁移",
+    "缓存管理"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.archive",
+  "version": "1.0.0",
+  "name": "快捷方式归档",
+  "author": "GGDesk",
+  "summary": "保留生成的快捷方式副本，按批次校验、还原或删除归档。",
+  "tool": "archive",
+  "features": [
+    "自动归档",
+    "完整性校验",
+    "按批恢复"
+  ]
+}

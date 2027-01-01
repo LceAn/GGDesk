@@ -10,12 +10,12 @@ import (
 )
 
 // 桌面小组件（v1.9.0）：和桌面格子画在同一张图层上（壁纸上面、图标下面），摆在桌面空着的格子里，
-// 不挪任何图标。三样：时钟、万年历、天气。
+// 不挪任何图标。支持时钟、万年历、天气、蓝牙电量。
 //
 // 这一份文件是不带平台后缀的通用部分：设置项和数据、日历、天气的解析、在桌面上找空位排版；
 // 怎么画、怎么取天气在各自的 *_windows.go 里。
 
-var widgetKinds = []string{"clock", "calendar", "weather"}
+var widgetKinds = []string{"clock", "calendar", "weather", "bluetooth"}
 
 func isWidgetKind(kind string) bool {
 	for _, k := range widgetKinds {
@@ -57,17 +57,18 @@ type DesktopWidgetSettings struct {
 	Clock     bool   `json:"clock"`
 	Calendar  bool   `json:"calendar"`
 	Weather   bool   `json:"weather"`
+	Bluetooth bool   `json:"bluetooth"`
 	Position  string `json:"position"`  // "bottom-left" | "bottom-right"
 	WeatherAt string `json:"weatherAt"` // 天气城市标识：默认城市的英文名，或者 "lat,lon,城市名"
 	Label     string `json:"label"`     // 天气城市的显示名，比如「北京」
 }
 
-// defaultDesktopWidgetSettings 是没设置过时的样子：三样都关着，位置左下，城市是系统默认城市。
+// defaultDesktopWidgetSettings 是没设置过时的样子：全部关闭，位置左下，城市是系统默认城市。
 func defaultDesktopWidgetSettings() DesktopWidgetSettings {
 	return DesktopWidgetSettings{Position: defaultWidgetPos, WeatherAt: defaultWidgetCity, Label: defaultWidgetLabel(defaultWidgetCity)}
 }
 
-// enabledKinds 返回开着的小组件，顺序固定为时钟、万年历、天气（也就是它们在桌面上排的先后）。
+// enabledKinds 返回开着的小组件，顺序固定为时钟、万年历、天气、蓝牙电量（也就是它们在桌面上排的先后）。
 func (s DesktopWidgetSettings) enabledKinds() []string {
 	var kinds []string
 	for _, kind := range widgetKinds {
@@ -82,6 +83,10 @@ func (s DesktopWidgetSettings) enabledKinds() []string {
 			}
 		case "weather":
 			if s.Weather {
+				kinds = append(kinds, kind)
+			}
+		case "bluetooth":
+			if s.Bluetooth {
 				kinds = append(kinds, kind)
 			}
 		}
@@ -606,40 +611,58 @@ func parseFloatStrict(text string) (float64, error) {
 
 // FenceWidget 是画在桌面上的一个小组件（像素，和 FenceBox 同一套坐标）。
 type FenceWidget struct {
-	Kind  string `json:"kind"`  // clock | calendar | weather
-	Title string `json:"title"` // 时钟 | 万年历 | 天气
-	X     int    `json:"x"`
-	Y     int    `json:"y"`
-	W     int    `json:"w"`
-	H     int    `json:"h"`
-	Col   int    `json:"col"` // 它占的是哪几列（从桌面网格原点算）
-	Row   int    `json:"row"`
-	Cols  int    `json:"cols"`
-	Rows  int    `json:"rows"`
+	scalePercent  int
+	header, line  int
+	date          string
+	fixedZone     bool
+	offsetMinutes int
+	Style         string `json:"style"`
+	Template      string `json:"template"`
+	Kind          string `json:"kind"`
+	Title         string `json:"title"`
+	Locked        bool   `json:"locked"`
+	X             int    `json:"x"`
+	Y             int    `json:"y"`
+	W             int    `json:"w"`
+	H             int    `json:"h"`
+	Col           int    `json:"col"` // 它占的是哪几列（从桌面网格原点算）
+	Row           int    `json:"row"`
+	Cols          int    `json:"cols"`
+	Rows          int    `json:"rows"`
 }
 
 // widgetSizeCells 是小组件在 100% 缩放时占几列、几行图标格子。
 func widgetCellSize(kind string) (cols, rows int) {
-	switch kind {
-	case "clock":
+	if kind == monitorKey {
 		return 4, 2
-	case "calendar":
+	}
+	if strings.Contains(kind, ":") {
+		return 4, 3
+	}
+	switch kind {
+	case "clock", "bluetooth":
+		return 4, 2
+	case "calendar", "recent", "pinned", "documents", "images", "media", "archives", "folders":
 		return 4, 3
 	default:
 		return 3, 3
 	}
 }
 
-var widgetTitles = map[string]string{"clock": "时钟", "calendar": "万年历", "weather": "天气"}
+var widgetTitles = map[string]string{"clock": "时钟", "calendar": "万年历", "weather": "天气", "bluetooth": "蓝牙电量"}
 
 // placeWidgets 在桌面空着的格子里给小组件找位置：放在指定的角（左下 / 右下），同一行并排，摆不下就往上另起一行。
 // 图标占着的格子（icons 现在的位置）和格子框（boxes）都避开：不挪任何图标。
 // 返回的位置是图标网格里的列号和行号（左下角的起点）。
 func placeWidgets(kinds []string, corner string, grid FenceGrid, icons []DesktopIcon, boxes []FenceBox) []FenceWidget {
+	return DesktopPanelSettings{}.placeWidgets(kinds, corner, grid, icons, boxes)
+}
+
+func (panels DesktopPanelSettings) placeWidgets(kinds []string, corner string, grid FenceGrid, icons []DesktopIcon, boxes []FenceBox) []FenceWidget {
 	if len(kinds) == 0 || grid.SpacingX <= 0 || grid.SpacingY <= 0 || grid.Width <= 0 {
 		return nil
 	}
-	scale := fenceScale(grid)
+	pad := int(math.Round(widgetPad / 2 * fenceScale(grid)))
 	cols := gridCols(grid)
 	rows := gridRows(grid)
 	if cols < 2 || rows < 2 {
@@ -683,7 +706,7 @@ func placeWidgets(kinds []string, corner string, grid FenceGrid, icons []Desktop
 			cursor = cols
 		}
 		for i < len(kinds) {
-			wc, wr := widgetCellSize(kinds[i])
+			wc, wr, _, _ := panels.tileSize(kinds[i], grid, pad)
 			if wr > rows || wc > cols {
 				break
 			}
@@ -707,6 +730,12 @@ func placeWidgets(kinds []string, corner string, grid FenceGrid, icons []Desktop
 				break
 			}
 			result[i] = placement{col: found, row: bottom - wr + 1, cols: wc, rows: wr}
+			// 换行时搜索只上移一格，前一排组件占用的整块区域都要避开。
+			for r := bottom - wr + 1; r <= bottom; r++ {
+				for c := found; c < found+wc; c++ {
+					occupied[r][c] = true
+				}
+			}
 			if corner == "bottom-right" {
 				cursor = found
 			} else {
@@ -721,15 +750,17 @@ func placeWidgets(kinds []string, corner string, grid FenceGrid, icons []Desktop
 		p := result[i]
 		kind := kinds[i]
 		// 像素位置：左上角落在 (col,row) 这个格子，往外留一点边，免得贴着别人。
-		pad := int(math.Round(widgetPad / 2 * scale))
 		x := grid.OriginX + p.col*grid.SpacingX + pad
 		y := grid.OriginY + p.row*grid.SpacingY + pad
-		w := p.cols*grid.SpacingX - 2*pad
-		h := p.rows*grid.SpacingY - 2*pad
+		_, _, w, h := panels.tileSize(kind, grid, pad)
+		y += p.rows*grid.SpacingY - 2*pad - h
+		if corner == "bottom-right" {
+			x += p.cols*grid.SpacingX - 2*pad - w
+		}
 		if w < widgetMinSize || h < widgetMinSize {
 			continue
 		}
-		widgets = append(widgets, FenceWidget{Kind: kind, Title: widgetTitles[kind], X: x, Y: y, W: w, H: h, Col: p.col, Row: p.row, Cols: p.cols, Rows: p.rows})
+		widgets = append(widgets, FenceWidget{Kind: kind, Title: tileTitle(kind), X: x, Y: y, W: w, H: h, Col: p.col, Row: p.row, Cols: p.cols, Rows: p.rows})
 	}
 	return widgets
 }

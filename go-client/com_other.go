@@ -19,6 +19,16 @@ func resolveShortcutsBatch(lnkPaths []string) []string {
 	return make([]string, len(lnkPaths))
 }
 
+func scanLinkTargets(paths []string) ([]string, []string) {
+	return resolveShortcutsBatch(paths), make([]string, len(paths))
+}
+
+func desktopDirs() []string { return nil }
+
+func createShortcutFilesBatch([]lnkJob) (map[int]string, error) {
+	return nil, errors.New("当前只支持在 Windows 生成 .lnk 快捷方式")
+}
+
 // enumerateUWPApps 在非 Windows 平台不可用。
 func enumerateUWPApps() ([]AppRecord, error) {
 	return nil, errors.New("UWP 应用扫描仅在 Windows 上支持")

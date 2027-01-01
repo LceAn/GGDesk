@@ -25,5 +25,7 @@ jobs:
           cache: npm
           cache-dependency-path: go-client/frontend/package-lock.json
       - run: npm ci --prefix frontend
+      - run: node --test frontend/test/*.test.mjs
       - run: npm run build --prefix frontend
+      - run: go run ./cmd/plugincatalog -check
       - run: go test ./...

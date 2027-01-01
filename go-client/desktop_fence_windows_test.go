@@ -59,6 +59,7 @@ func newFenceTestService(t *testing.T, view *fakeDesktopView) (*desktopFenceServ
 	settings := map[string]string{}
 	shown := []fenceLayerRequest{}
 	service := &desktopFenceService{
+		panels:   DesktopPanelSettings{registry: testDesktopRegistry(t)},
 		columns:  5,
 		openView: func() (desktopIconView, error) { return view, nil },
 		showLayer: func(request fenceLayerRequest) error {
@@ -79,6 +80,7 @@ func newFenceTestService(t *testing.T, view *fakeDesktopView) (*desktopFenceServ
 		isDark:      func() bool { return false },
 		now:         func() time.Time { return time.Date(2026, 12, 21, 20, 30, 0, 0, time.Local) },
 	}
+	t.Cleanup(service.stopPolling)
 	return service, &shown, &settings
 }
 
@@ -301,6 +303,35 @@ func TestFenceServiceToggle(t *testing.T) {
 	}
 }
 
+func TestFenceServiceHidingBoxesKeepsWidgetPolling(t *testing.T) {
+	view, _ := sampleDesktop(t)
+	service, shown, _ := newFenceTestService(t, view)
+	service.enabled = true
+	service.widgets.Clock = true
+	service.startPolling()
+	stop := service.stopPoll
+	defer service.shutdown()
+	if err := service.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stop:
+		t.Fatal("隐藏格子时停止了组件位置刷新")
+	default:
+	}
+	if len(*shown) != 1 || len((*shown)[0].widgets) != 1 || len((*shown)[0].boxes) != 0 {
+		t.Fatalf("隐藏格子后应保留时钟：%+v", *shown)
+	}
+	if err := service.setWidgets(DesktopWidgetSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stop:
+	default:
+		t.Fatal("关闭全部组件和格子后仍在轮询")
+	}
+}
+
 // assertLiveLayout 核对真实桌面上的图标是不是都在 want 给的位置上（按序号对上号，名字对不上也算错），返回不对的个数。
 func assertLiveLayout(t *testing.T, view *desktopView, want []DesktopIcon) int {
 	t.Helper()
@@ -476,6 +507,14 @@ func TestFenceServiceReorganizeKeepsOriginalBackupAndTidiesNewcomers(t *testing.
 	state := service.state()
 	if state.Grid.SpacingX != 76 || state.Grid.SpacingY != 84 || state.Grid.OriginX != 22 || state.Grid.OriginY != 2 || state.Grid.Width != 1920 || state.Grid.Height <= 0 || state.Grid.Height > 1080 {
 		t.Errorf("现状里的桌面量法不对：%+v", state.Grid)
+	}
+	if len(before.PlanIcons) != len(state.Icons) {
+		t.Fatalf("missing preview icons: %+v", before.PlanIcons)
+	}
+	for i, icon := range state.Icons {
+		if icon != before.PlanIcons[i] || before.Icons[i].X != original[i].X || before.Icons[i].Y != original[i].Y {
+			t.Errorf("preview did not match actual layout for %s", icon.Name)
+		}
 	}
 	if len(state.Icons) != 7 || state.Icons[0].Kind != "system" || state.Icons[0].Name != "此电脑" || state.Icons[0].X <= 0 {
 		t.Errorf("现状里没有带上图标和位置：%+v", state.Icons)

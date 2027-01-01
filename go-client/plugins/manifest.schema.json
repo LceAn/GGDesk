@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GGDesk plugin API v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api",
+    "id",
+    "version",
+    "name",
+    "author",
+    "summary"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "not": {
+        "pattern": "^(con|prn|aux|nul|com[1-9]|lpt[1-9])\\."
+      },
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$",
+      "anyOf": [
+        {
+          "not": {
+            "pattern": "^ggdesk\\."
+          }
+        },
+        {
+          "enum": [
+            "ggdesk.panels",
+            "ggdesk.widgets",
+            "ggdesk.bookmarks",
+            "ggdesk.notes",
+            "ggdesk.audio",
+            "ggdesk.clipboard",
+            "ggdesk.insights",
+            "ggdesk.customize",
+            "ggdesk.language",
+            "ggdesk.runas",
+            "ggdesk.calc",
+            "ggdesk.files",
+            "ggdesk.switcher",
+            "ggdesk.command",
+            "ggdesk.web",
+            "ggdesk.system",
+            "ggdesk.taskbar",
+            "ggdesk.corners",
+            "ggdesk.ai",
+            "ggdesk.edge",
+            "ggdesk.collections",
+            "ggdesk.portable",
+            "ggdesk.archive",
+            "ggdesk.monitor",
+            "ggdesk.updates"
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,5})(\\.(0|[1-9][0-9]{0,5})){2}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "tiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/tile"
+      }
+    },
+    "tool": {
+      "description": "Reserved for offline packages verified against the host catalog.",
+      "enum": [
+        "bookmarks",
+        "notes",
+        "audio",
+        "clipboard",
+        "insights",
+        "customize",
+        "language",
+        "runas",
+        "calc",
+        "files",
+        "switcher",
+        "command",
+        "web",
+        "system",
+        "taskbar",
+        "corners",
+        "ai",
+        "edge",
+        "collections",
+        "portable",
+        "archive",
+        "monitor",
+        "updates"
+      ]
+    },
+    "features": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/label"
+      }
+    },
+    "searches": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/search"
+      }
+    }
+  },
+  "$defs": {
+    "tile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,30}$"
+        },
+        "title": {
+          "$ref": "#/$defs/label"
+        },
+        "type": {
+          "enum": [
+            "recent",
+            "pinned",
+            "files",
+            "folders",
+            "clock",
+            "calendar",
+            "countdown",
+            "weather",
+            "bluetooth",
+            "notes",
+            "tasks",
+            "metrics"
+          ]
+        },
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]{1,12}$"
+          }
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "utcOffset": {
+          "type": "integer",
+          "minimum": -720,
+          "maximum": 840
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "files"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "extensions"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "extensions"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "countdown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "date"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "date"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "clock"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "utcOffset"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "bluetooth"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "id": {
+                "const": "bluetooth"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "notes"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "id": {
+                "const": "notes"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tasks"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "id": {
+                "const": "tasks"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "metrics"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "id": {
+                "const": "system"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "keyword",
+        "url"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/label"
+        },
+        "keyword": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,11}$"
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9](?:/|\\?|#)[^\\s\\\\{}]*\\{q\\}[^\\s\\\\{}]*$"
+        }
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "tiles"
+      ]
+    },
+    {
+      "required": [
+        "searches"
+      ]
+    },
+    {
+      "required": [
+        "tool"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "tool"
+        ]
+      },
+      "then": {
+        "required": [
+          "features"
+        ],
+        "properties": {
+          "author": {
+            "const": "GGDesk"
+          },
+          "searches": false
+        },
+        "oneOf": [
+          {"properties":{"tool":{"const":"bookmarks"},"id":{"const":"ggdesk.bookmarks"}}},
+          {"properties":{"tool":{"const":"notes"},"id":{"const":"ggdesk.notes"}}},
+          {"properties":{"tool":{"const":"audio"},"id":{"const":"ggdesk.audio"}}},
+          {"properties":{"tool":{"const":"clipboard"},"id":{"const":"ggdesk.clipboard"}}},
+          {"properties":{"tool":{"const":"insights"},"id":{"const":"ggdesk.insights"}}},
+          {"properties":{"tool":{"const":"customize"},"id":{"const":"ggdesk.customize"}}},
+          {"properties":{"tool":{"const":"language"},"id":{"const":"ggdesk.language"}}},
+          {"properties":{"tool":{"const":"runas"},"id":{"const":"ggdesk.runas"}}},
+          {"properties":{"tool":{"const":"calc"},"id":{"const":"ggdesk.calc"}}},
+          {"properties":{"tool":{"const":"files"},"id":{"const":"ggdesk.files"}}},
+          {"properties":{"tool":{"const":"switcher"},"id":{"const":"ggdesk.switcher"}}},
+          {"properties":{"tool":{"const":"command"},"id":{"const":"ggdesk.command"}}},
+          {"properties":{"tool":{"const":"web"},"id":{"const":"ggdesk.web"}}},
+          {"properties":{"tool":{"const":"system"},"id":{"const":"ggdesk.system"}}},
+          {"properties":{"tool":{"const":"taskbar"},"id":{"const":"ggdesk.taskbar"}}},
+          {"properties":{"tool":{"const":"corners"},"id":{"const":"ggdesk.corners"}}},
+          {"properties":{"tool":{"const":"ai"},"id":{"const":"ggdesk.ai"}}},
+          {"properties":{"tool":{"const":"edge"},"id":{"const":"ggdesk.edge"}}},
+          {"properties":{"tool":{"const":"collections"},"id":{"const":"ggdesk.collections"}}},
+          {"properties":{"tool":{"const":"portable"},"id":{"const":"ggdesk.portable"}}},
+          {"properties":{"tool":{"const":"archive"},"id":{"const":"ggdesk.archive"}}},
+          {"properties":{"tool":{"const":"monitor"},"id":{"const":"ggdesk.monitor"}}},
+          {"properties":{"tool":{"const":"updates"},"id":{"const":"ggdesk.updates"}}}
+        ]
+      },
+      "else": {
+        "properties": {
+          "features": false,
+          "id": {
+            "anyOf": [
+              {
+                "not": {
+                  "pattern": "^ggdesk\\."
+                }
+              },
+              {
+                "enum": [
+                  "ggdesk.panels",
+                  "ggdesk.widgets"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "id": {
+            "pattern": "^ggdesk\\."
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "searches": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "tool"
+        ],
+        "properties": {
+          "tool": {
+            "not": {
+              "enum": [
+                "notes",
+                "monitor"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tiles": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "id": {
+            "not": {
+              "const": "ggdesk.widgets"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tiles": {
+            "items": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "weather",
+                      "bluetooth"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "id": {
+            "not": {
+              "const": "ggdesk.notes"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tiles": {
+            "items": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "notes",
+                      "tasks"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "id": {
+            "not": {
+              "const": "ggdesk.monitor"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "tiles": {
+            "items": {
+              "properties": {
+                "type": {
+                  "not": {
+                    "enum": [
+                      "metrics"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

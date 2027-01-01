@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.updates",
+  "version": "1.0.0",
+  "name": "自动检查更新",
+  "author": "GGDesk",
+  "summary": "定期查看 GitHub 上的新版本，只在有更新时提示。手动检查始终可用。",
+  "tool": "updates",
+  "features": [
+    "后台检查",
+    "新版本提醒"
+  ]
+}

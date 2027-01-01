@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +54,6 @@ func TestWidgetCanvasRendersWidgets(t *testing.T) {
 		Tomorrow: weatherDay{Code: 3, High: 1.1, Low: -10.7, Rain: 30, Weekday: "四"},
 	}
 	request := fenceLayerRequest{widgets: widgets, dark: false, scale: 1, weather: weather, now: now}
-	fonts := layer.widgetFontSet(request)
 
 	pixel := func(x, y int) fenceColor {
 		i := (y*canvas.width + x) * 4
@@ -74,11 +74,11 @@ func TestWidgetCanvasRendersWidgets(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		request.dark = dark
 		canvas.clear()
-		if err := canvas.renderWidgets(request, fonts); err != nil {
+		if err := canvas.renderWidgets(request, layer); err != nil {
 			t.Fatal(err)
 		}
 		procGdiFlush.Call()
-		palette := widgetPaletteFor(dark)
+		palette := finishFor(widgets[0].Style, dark).palette
 		key := fenceColor{r: 0xFF, g: 0x00, b: 0xFF}
 		// 格子外面（左下角这里空着）还是色键。
 		if got := pixel(5, 5); got != key {
@@ -121,7 +121,56 @@ func TestWidgetCanvasRendersWidgets(t *testing.T) {
 	}
 }
 
-// 天气没取到时也画得出来（写着「还没有取到天气」），不崩。
+func TestWidgetCanvasDesktopSizes(t *testing.T) {
+	if weatherTempText(-.2) != "0°" || weatherTempText(-10.7) != "-11°" {
+		t.Fatal("温度取整不正确")
+	}
+	for _, scale := range []int{100, 125, 150, 200} {
+		factor := float64(scale) / 100
+		grid := FenceGrid{SpacingX: scaled(76, factor), SpacingY: scaled(84, factor), Width: scaled(1140, factor), Height: scaled(252, factor)}
+		placed := placeWidgets(widgetKinds, "bottom-left", grid, nil, nil)
+		if len(placed) != len(widgetKinds) {
+			t.Fatalf("scale %d: %+v", scale, placed)
+		}
+		canvas, err := newFenceCanvas(grid.Width, grid.Height)
+		if err != nil {
+			t.Fatal(err)
+		}
+		layer := &fenceLayerService{canvas: canvas}
+		defer layer.teardown()
+		for _, dark := range []bool{false, true} {
+			canvas.clear()
+			req := fenceLayerRequest{widgets: placed, scale: factor, dark: dark, now: time.Date(2026, 8, 7, 9, 41, 0, 0, time.Local),
+				weather: &WeatherSnapshot{City: "杭州", UpdatedAt: "09:38", Current: weatherNow{Day: true, Code: 2, Temperature: 26, Apparent: 27, Humidity: 58, WindSpeed: 9},
+					Today: weatherDay{Weekday: "五", High: 30, Low: 21, Code: 2}, Tomorrow: weatherDay{Weekday: "六", High: 28, Low: 19, Code: 61, Rain: 70}}}
+			if err := canvas.renderWidgets(req, layer); err != nil {
+				t.Fatal(err)
+			}
+			// 8 月有六周，7 号恰好是节气，今天的背景应落在第二行周五。
+			cal := placed[1]
+			highlight := 0
+			for y := cal.Y + cal.H*36/100; y < cal.Y+cal.H/2; y++ {
+				for x := cal.X + cal.W*56/100; x < cal.X+cal.W*71/100; x++ {
+					i := 4 * (y*canvas.width + x)
+					if (fenceColor{canvas.bits[i+2], canvas.bits[i+1], canvas.bits[i]}) == widgetPaletteFor(dark).accent {
+						highlight++
+					}
+				}
+			}
+			if highlight < 80 {
+				t.Errorf("scale %d: missing highlight on festival (%d)", scale, highlight)
+			}
+			if dir := os.Getenv("GGDESK_FENCE_DIR"); dir != "" {
+				name := fmt.Sprintf("desktop-%d-%t.png", scale, dark)
+				if err := os.WriteFile(filepath.Join(dir, name), canvasCrop(canvas, 0, 0, canvas.width, canvas.height, 1), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
+
+// 天气没取到时也能绘制空状态。
 func TestWidgetCanvasWeatherWithoutData(t *testing.T) {
 	canvas, err := newFenceCanvas(200, 160)
 	if err != nil {
@@ -135,7 +184,7 @@ func TestWidgetCanvasWeatherWithoutData(t *testing.T) {
 		}
 	}()
 	request := fenceLayerRequest{widgets: []FenceWidget{{Kind: "weather", Title: "天气", X: 6, Y: 6, W: 180, H: 140}}, scale: 1, now: time.Now()}
-	if err := canvas.renderWidgets(request, layer.widgetFontSet(request)); err != nil {
+	if err := canvas.renderWidgets(request, layer); err != nil {
 		t.Fatal(err)
 	}
 	procGdiFlush.Call()

@@ -86,7 +86,7 @@ var (
 	trayMenuExit        = syscall.StringToUTF16Ptr("退出 GGDesk")
 	trayMenuPause       = syscall.StringToUTF16Ptr("暂停全部热键")
 	trayMenuSettings    = syscall.StringToUTF16Ptr("设置")
-	trayMenuDesktop     = syscall.StringToUTF16Ptr("桌面格子")
+	trayMenuDesktop     = syscall.StringToUTF16Ptr("插件")
 
 	// trayTaskbarCreated 是资源管理器重启后系统广播的消息：收到就得把托盘图标补回去。
 	trayTaskbarCreated = registerTrayTaskbarMessage()
@@ -192,7 +192,7 @@ type trayService struct {
 
 	// 以下几个由 App 提供；没设时菜单里不出现对应的那一项。
 	// paused 报告热键此刻是不是被手动停着（菜单项打勾用），togglePause 在暂停 / 恢复之间切换，
-	// onSettings 是菜单里的「设置」，onDesktop 是「桌面格子」（叫出窗口直接进桌面页）。
+	// onSettings 是菜单里的「设置」，onDesktop 是「插件」。
 	paused      func() bool
 	togglePause func()
 	onSettings  func()
@@ -357,7 +357,7 @@ func (t *trayService) settings() {
 	}
 }
 
-// desktop 菜单里的「桌面格子」。
+// desktop 菜单里的「插件」。
 func (t *trayService) desktop() {
 	if t.onDesktop != nil {
 		t.onDesktop()
@@ -387,7 +387,7 @@ func (t *trayService) exit() {
 	wailsruntime.Quit(ctx)
 }
 
-// buildTrayMenu 按当前状态拼出托盘菜单：显示主窗口 / 暂停全部热键（停着时打勾）/ 桌面格子 / 设置 / 分隔线 / 退出 GGDesk。
+// buildTrayMenu 按当前状态拼出托盘菜单：显示主窗口 / 暂停全部热键（停着时打勾）/ 插件 / 设置 / 分隔线 / 退出 GGDesk。
 func (t *trayService) buildTrayMenu() uintptr {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {

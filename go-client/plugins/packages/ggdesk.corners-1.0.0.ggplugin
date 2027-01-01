@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.corners",
+  "version": "1.0.0",
+  "name": "鼠标边角",
+  "author": "GGDesk",
+  "summary": "让鼠标停在屏幕角落，呼出面板、显示桌面或执行其他动作。",
+  "tool": "corners",
+  "features": [
+    "四角触发",
+    "停留时间",
+    "屏幕动作"
+  ]
+}

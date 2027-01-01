@@ -12,6 +12,7 @@ import (
 
 	ole "github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
+	"golang.org/x/sys/windows"
 )
 
 // AppRecord 描述一个 UWP / Microsoft Store 应用。
@@ -25,12 +26,106 @@ type AppRecord struct {
 // 返回每个 lnk 对应的目标路径（解析失败的为空字符串）。
 func resolveShortcutsBatch(lnkPaths []string) []string {
 	results := make([]string, len(lnkPaths))
-	withComShell(func() { resolveShortcutsInto(lnkPaths, results) })
+	withComShell(func() { resolveShortcutsInto(lnkPaths, results, nil) })
 	return results
 }
 
+func scanLinkTargets(paths []string) ([]string, []string) {
+	targets, args := make([]string, len(paths)), make([]string, len(paths))
+	withComShell(func() { resolveShortcutsInto(paths, targets, args) })
+	return targets, args
+}
+
+// Reuse one COM apartment and shell for the whole export. Write into a
+// private subdirectory first so a concurrent export cannot overwrite a link.
+func createShortcutFilesBatch(jobs []lnkJob) (map[int]string, error) {
+	failures := make(map[int]string)
+	if len(jobs) == 0 {
+		return failures, nil
+	}
+	dir, err := filepath.Abs(filepath.Dir(jobs[0].Path))
+	if err != nil {
+		return nil, err
+	}
+	stage, err := os.MkdirTemp(dir, ".ggdesk-export-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(stage)
+
+	err = errors.New("初始化 Windows 快捷方式服务失败")
+	withComShell(func() {
+		var shell *ole.IDispatch
+		unknown, createErr := oleutil.CreateObject("WScript.Shell")
+		if createErr != nil {
+			err = createErr
+			return
+		}
+		defer unknown.Release()
+		shell, err = unknown.QueryInterface(ole.IID_IDispatch)
+		if err != nil {
+			return
+		}
+		defer shell.Release()
+		for i, job := range jobs {
+			file := filepath.Join(stage, fmt.Sprintf("item-%d.lnk", i))
+			if failure := saveScanShortcut(shell, file, job); failure != nil {
+				failures[i] = failure.Error()
+				os.Remove(file)
+			}
+		}
+	})
+	return failures, err
+}
+
+func saveScanShortcut(shell *ole.IDispatch, staging string, job lnkJob) error {
+	v, err := oleutil.CallMethod(shell, "CreateShortcut", staging)
+	if err != nil {
+		return err
+	}
+	defer v.Clear()
+	link := v.ToIDispatch()
+	if link == nil {
+		return errors.New("Windows 未创建快捷方式对象")
+	}
+	properties := [][2]string{{"TargetPath", job.Target}, {"Arguments", job.Args}}
+	if filepath.IsAbs(job.Target) && !strings.HasPrefix(job.Target, `\\`) {
+		if info, err := os.Stat(job.Target); err != nil || info.IsDir() {
+			return errors.New("目标文件已失效，请重新扫描")
+		}
+		properties = append(properties, [2]string{"WorkingDirectory", filepath.Dir(job.Target)}, [2]string{"IconLocation", job.Target})
+	}
+	for _, prop := range properties {
+		value, err := oleutil.PutProperty(link, prop[0], prop[1])
+		if err != nil {
+			return err
+		}
+		if value != nil {
+			value.Clear()
+		}
+	}
+	saved, err := oleutil.CallMethod(link, "Save")
+	if err != nil {
+		return err
+	}
+	if saved != nil {
+		saved.Clear()
+	}
+
+	from, err := windows.UTF16PtrFromString(staging)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(job.Path)
+	if err != nil {
+		return err
+	}
+	// MoveFile, unlike os.Rename, fails if another writer claimed the name.
+	return windows.MoveFile(from, to)
+}
+
 // resolveShortcutsInto 在已初始化 COM 的线程上逐个解析 .lnk；调用方负责线程与 COM 环境。
-func resolveShortcutsInto(lnkPaths []string, results []string) {
+func resolveShortcutsInto(lnkPaths []string, results, args []string) {
 	unknown, err := oleutil.CreateObject("WScript.Shell")
 	if err != nil {
 		return
@@ -60,6 +155,12 @@ func resolveShortcutsInto(lnkPaths []string, results []string) {
 		if err == nil {
 			results[i] = strings.TrimSpace(targetVariant.ToString())
 			targetVariant.Clear()
+		}
+		if args != nil && results[i] != "" {
+			if v, err := oleutil.GetProperty(sc, "Arguments"); err == nil {
+				args[i] = strings.TrimSpace(v.ToString())
+				v.Clear()
+			}
 		}
 		// 仅 Clear VARIANT（会 Release 内部 dispatch），不再单独 Release sc。
 		scVariant.Clear()
@@ -199,6 +300,11 @@ func dispatchString(disp *ole.IDispatch, name string) string {
 // shortcutIconSource 读出快捷方式的图标来源：返回「资源文件, 序号」。
 // 快捷方式单独设了图标就用它，否则用它的目标文件（序号 0）。
 func shortcutIconSource(lnk string) (location string, index int) {
+	location, index, _ = shortcutIconPaths(lnk)
+	return location, index
+}
+
+func shortcutIconPaths(lnk string) (location string, index int, target string) {
 	withComShell(func() {
 		unknown, err := oleutil.CreateObject("WScript.Shell")
 		if err != nil {
@@ -220,24 +326,26 @@ func shortcutIconSource(lnk string) (location string, index int) {
 			return
 		}
 		defer scVariant.Clear()
+		target = strings.TrimSpace(strings.Trim(dispatchString(sc, "TargetPath"), `"`))
 		if file, idx, ok := parseIconLocation(dispatchString(sc, "IconLocation")); ok {
 			location, index = file, idx
 			return
 		}
-		location, index = strings.TrimSpace(strings.Trim(dispatchString(sc, "TargetPath"), `"`)), 0
+		location, index = target, 0
 	})
-	return location, index
+	return location, index, target
 }
 
 // parseIconLocation 解析 "C:\app\app.exe,3" 形态；只有序号没有文件时视为未设置。
 func parseIconLocation(value string) (string, int, bool) {
-	file, tail, found := strings.Cut(strings.TrimSpace(value), ",")
+	file := strings.TrimSpace(value)
 	index := 0
-	if found {
-		parsed, err := strconv.Atoi(strings.TrimSpace(tail))
+	if comma := strings.LastIndexByte(file, ','); comma >= 0 && !strings.HasSuffix(file, `"`) {
+		parsed, err := strconv.Atoi(strings.TrimSpace(file[comma+1:]))
 		if err != nil {
 			return "", 0, false
 		}
+		file = file[:comma]
 		index = parsed
 	}
 	file = strings.Trim(strings.TrimSpace(file), `"`)

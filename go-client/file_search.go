@@ -46,6 +46,9 @@ var searchFilesBackend = func(query string, limit int) ([]FileHit, int, error) {
 
 // SearchFiles 按文件名查找，返回最贴近搜索词的前几项。Everything 没有在运行、版本太旧、权限不同连不上时返回错误。
 func (a *App) SearchFiles(query string, limit int) (FileSearchResult, error) {
+	if !a.pluginActive("ggdesk.files") {
+		return FileSearchResult{}, errPluginInactive
+	}
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return FileSearchResult{Items: []FileHit{}}, nil

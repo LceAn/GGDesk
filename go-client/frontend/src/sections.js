@@ -1,5 +1,5 @@
 export function validSort(value) {
-  return ["name", "smart", "count", "added", "custom"].includes(value);
+  return ["name", "smart", "count", "recent", "added", "custom"].includes(value);
 }
 
 export function smartHint(item) {
@@ -10,9 +10,23 @@ export function smartHint(item) {
 
 // 普通排序把列表排成「最近使用 / 已固定 / 其他」三段。
 // 重排的是数组本身，这样 data-index、键盘导航和启动取到的都是同一个元素。
-export function launcherSections(items, state) {
+export function launcherSections(items, state, desktopGroup = "") {
+  if (!state.query && state.layout !== "minimal" && state.sortBy !== "custom" &&
+      desktopGroup && state.selectedCategory === desktopGroup && items.length > 1) {
+    const groups = new Map(state.categories.map(category => [category, []]));
+    for (const item of items) {
+      const category = item.category || "默认";
+      if (!groups.has(category)) groups.set(category, []);
+      groups.get(category).push(item);
+    }
+    const used = [...groups].filter(([,members]) => members.length);
+    return {
+      items: used.flatMap(([,members]) => members),
+      sections: used.map(([label,members]) => ({label, count:members.length, category:true})),
+    };
+  }
   const filtering = Boolean(state.query) || state.selectedCategory !== "全部";
-  if (filtering || items.length < 2) {
+  if (state.sortBy === "recent" || filtering || items.length < 2) {
     return { items, sections: items.length ? [{ label: "全部", count: items.length }] : [] };
   }
   const pinned = items.filter((item) => item.pinned);

@@ -97,9 +97,14 @@ func mustShortcutRaw(t *testing.T, app *App, id int64) string {
 // 要启用的组合键被别的程序占着时回滚成停用，改组合键失败时退回原来的组合键；新写法存成规范形式。
 func TestApplyHotkeySettingRegistersAndRollsBack(t *testing.T) {
 	occupant := startHotkeyService(t, nil)
-	taken, free := "", ""
-	if claimed := claimHotkeyCombos(t, occupant, 90, 91); len(claimed) == 2 {
-		taken, free = claimed[0], claimed[1]
+	// 运行中的 GGDesk 也可能持有默认的收起、搜索组合键，三个操作都用独立探测出的键。
+	claimed := claimHotkeyCombos(t, occupant, 90, 91, 92, 93)
+	taken, free := claimed[0], claimed[1]
+	panelSettings := func(enabled, combo string) map[string]string {
+		return settingsWith(map[string]string{
+			"hotkey_enabled": enabled, "hotkey": combo,
+			"hotkey_hide": claimed[2], "hotkey_search": claimed[3],
+		})
 	}
 	// occupant 继续占着 taken，把 free 还出去。
 	if failures, _ := occupant.apply(hotkeyState{Shortcuts: map[int64]string{90: taken}}); failures.failed() {
@@ -107,8 +112,8 @@ func TestApplyHotkeySettingRegistersAndRollsBack(t *testing.T) {
 	}
 	app := &App{hotkey: startHotkeyService(t, nil)}
 
-	disabled := settingsWith(map[string]string{"hotkey_enabled": "false", "hotkey": free})
-	enabled := settingsWith(map[string]string{"hotkey_enabled": "true", "hotkey": free})
+	disabled := panelSettings("false", free)
+	enabled := panelSettings("true", free)
 	if err := app.applyHotkeySetting(enabled, disabled); err != nil {
 		t.Fatalf("enabling: %v", err)
 	}
@@ -123,7 +128,7 @@ func TestApplyHotkeySettingRegistersAndRollsBack(t *testing.T) {
 		t.Fatalf("after disabling: current = %q, hotkey = %q", app.hotkey.current(), disabled["hotkey"])
 	}
 	// 启用一个被占用的组合键：失败，回滚成停用、组合键还是原来那个。
-	want := settingsWith(map[string]string{"hotkey_enabled": "true", "hotkey": taken})
+	want := panelSettings("true", taken)
 	err := app.applyHotkeySetting(want, disabled)
 	if err == nil || !strings.Contains(err.Error(), taken) {
 		t.Fatalf("a taken combo must be reported, got %v", err)
@@ -132,10 +137,10 @@ func TestApplyHotkeySettingRegistersAndRollsBack(t *testing.T) {
 		t.Fatalf("settings must roll back: enabled = %q hotkey = %q current = %q", want["hotkey_enabled"], want["hotkey"], app.hotkey.current())
 	}
 	// 启用 free 之后改成被占用的 taken：失败，组合键退回 free，注册状态不变。
-	if err := app.applyHotkeySetting(settingsWith(map[string]string{"hotkey_enabled": "true", "hotkey": free}), disabled); err != nil {
+	if err := app.applyHotkeySetting(panelSettings("true", free), disabled); err != nil {
 		t.Fatal(err)
 	}
-	change := settingsWith(map[string]string{"hotkey_enabled": "true", "hotkey": taken})
+	change := panelSettings("true", taken)
 	if err := app.applyHotkeySetting(change, enabled); err == nil {
 		t.Fatal("switching to a taken combo must fail")
 	}
@@ -143,7 +148,7 @@ func TestApplyHotkeySettingRegistersAndRollsBack(t *testing.T) {
 		t.Fatalf("after a failed change: hotkey = %q current = %q", change["hotkey"], app.hotkey.current())
 	}
 	// 同一个组合键换个写法：存成规范形式，注册状态不动，也不报错。
-	relabelled := settingsWith(map[string]string{"hotkey_enabled": "true", "hotkey": strings.ToLower(strings.ReplaceAll(free, "+", " + "))})
+	relabelled := panelSettings("true", strings.ToLower(strings.ReplaceAll(free, "+", " + ")))
 	if err := app.applyHotkeySetting(relabelled, enabled); err != nil {
 		t.Fatalf("relabelled combo: %v", err)
 	}

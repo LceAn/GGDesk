@@ -17,6 +17,9 @@ type TaskbarPinState struct {
 
 // GetTaskbarPinState 报告一条快捷方式现在固定到任务栏上没有、能不能固定。
 func (a *App) GetTaskbarPinState(id int64) (TaskbarPinState, error) {
+	if !a.pluginActive("ggdesk.taskbar") {
+		return TaskbarPinState{}, errPluginInactive
+	}
 	state := TaskbarPinState{Supported: taskbarPinSupported()}
 	if !state.Supported {
 		return state, errTaskbarPinUnsupported
@@ -31,6 +34,9 @@ func (a *App) GetTaskbarPinState(id int64) (TaskbarPinState, error) {
 // SetTaskbarPinned 把一条快捷方式固定到任务栏上（pinned 为真），或者从任务栏上取消固定。
 // 固定不了的那些（系统命令、网页、协议地址、已经不在了的程序）原样报告原因，不动任务栏。
 func (a *App) SetTaskbarPinned(id int64, pinned bool) (TaskbarPinState, error) {
+	if !a.pluginActive("ggdesk.taskbar") {
+		return TaskbarPinState{}, errPluginInactive
+	}
 	state := TaskbarPinState{Supported: taskbarPinSupported()}
 	if !state.Supported {
 		return state, errTaskbarPinUnsupported

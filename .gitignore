@@ -48,3 +48,6 @@ Desktop.ini
 # 本地工作区 / 代理工具数据
 # ---------------------------------------------------------------------------
 .workbuddy-ai/
+/data/
+/config/config.ini
+/config/.portable-*/

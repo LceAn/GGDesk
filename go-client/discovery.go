@@ -29,9 +29,19 @@ var (
 	tokenSplitter = regexp.MustCompile(`[_\-\s.]+`)
 	// 清洁名：去掉分隔符与数字。
 	cleanNameRe = regexp.MustCompile(`[_\-\s\d.]+`)
-	// 哈希乱码目录：长度>20 且同时含数字和字母且无空格。
-	hashDirRe = regexp.MustCompile(`^[^\s]{21,}$`)
+	// Match hexadecimal cache IDs, not versioned portable app directories.
+	hashDirRe      = regexp.MustCompile(`^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$`)
+	uninstallerExe = regexp.MustCompile(`(?i)^(?:unins(?:t(?:all)?)?[0-9]*|uninstaller|卸载)\.exe$`)
 )
+
+func hasMainExecutable(program string, ranked []ScanExeInfo) bool {
+	if len(ranked) < 2 {
+		return false
+	}
+	stem := strings.TrimSuffix(ranked[0].Name, filepath.Ext(ranked[0].Name))
+	clean := func(value string) string { return cleanNameRe.ReplaceAllString(strings.ToLower(value), "") }
+	return clean(program) != "" && clean(program) == clean(stem)
+}
 
 // smartRankExecutables 对同一目录下的多个 exe 打分排序，返回最优路径的降序列表。
 // 完整移植 Python core_discovery.py:66-94 smart_rank_executables。
@@ -61,7 +71,10 @@ func smartRankExecutables(programName string, candidates []ScanExeInfo, rootPath
 			}
 		}
 		// 清洁名匹配。
-		if nameNoExt == cleanName {
+		if strings.EqualFold(programName, nameNoExt) {
+			score += 200
+		}
+		if cleanNameRe.ReplaceAllString(nameNoExt, "") == cleanName && cleanName != "" {
 			score += 100
 		} else if cleanName != "" && strings.Contains(nameNoExt, cleanName) {
 			score += 50
@@ -84,7 +97,7 @@ func smartRankExecutables(programName string, candidates []ScanExeInfo, rootPath
 		score -= depth * 15
 
 		// 负面关键词：辅助/控制台/服务/工具/崩溃/更新/卸载等。
-		negative := []string{"helper", "console", "server", "agent", "service", "tool", "crash", "update", "handler", "uninstall", "eula", "reporter"}
+		negative := []string{"helper", "console", "server", "agent", "service", "tool", "crash", "update", "handler", "unins", "eula", "reporter", "setup", "installer", "卸载", "更新", "安装"}
 		for _, kw := range negative {
 			if strings.Contains(nameNoExt, kw) {
 				score -= 100
@@ -121,12 +134,7 @@ func isJunkPath(path string, badKeywords []string) bool {
 			return true
 		}
 	}
-	// 2. 哈希/乱码文件夹检测：长度>20 且同时含数字和字母且无空格。
-	if len(folderName) > 20 && hashDirRe.MatchString(folderName) &&
-		hasDigit(folderName) && hasLowerLetter(folderName) {
-		return true
-	}
-	return false
+	return hashDirRe.MatchString(folderName)
 }
 
 func isAllDigits(s string) bool {
@@ -138,10 +146,18 @@ func isAllDigits(s string) bool {
 	return len(s) > 0
 }
 
-func hasDigit(s string) bool {
-	return strings.ContainsAny(s, "0123456789")
-}
-
-func hasLowerLetter(s string) bool {
-	return strings.ContainsAny(s, "abcdefghijklmnopqrstuvwxyz")
+func isUninstallEntry(exe, args string) bool {
+	if uninstallerExe.MatchString(filepath.Base(exe)) {
+		return true
+	}
+	for _, arg := range strings.Fields(strings.ToLower(args)) {
+		switch arg {
+		case "/uninstall", "-uninstall", "--uninstall", "--uninstall-app":
+			return true
+		}
+		if strings.EqualFold(filepath.Base(exe), "msiexec.exe") && (arg == "/x" || strings.HasPrefix(arg, "/x{")) {
+			return true
+		}
+	}
+	return false
 }

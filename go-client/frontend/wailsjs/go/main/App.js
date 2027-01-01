@@ -6,6 +6,10 @@ export function AIClassify() {
   return window['go']['main']['App']['AIClassify']();
 }
 
+export function AIReviewScan(arg1, arg2) {
+  return window['go']['main']['App']['AIReviewScan'](arg1, arg2);
+}
+
 export function ActivateWindow(arg1) {
   return window['go']['main']['App']['ActivateWindow'](arg1);
 }
@@ -26,12 +30,20 @@ export function AddWebSearch(arg1, arg2, arg3) {
   return window['go']['main']['App']['AddWebSearch'](arg1, arg2, arg3);
 }
 
+export function AdjustAudioVolume(arg1) {
+  return window['go']['main']['App']['AdjustAudioVolume'](arg1);
+}
+
 export function AnalyzeDuplicates(arg1) {
   return window['go']['main']['App']['AnalyzeDuplicates'](arg1);
 }
 
 export function AppendListValue(arg1, arg2) {
   return window['go']['main']['App']['AppendListValue'](arg1, arg2);
+}
+
+export function ApplyPortableRules(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ApplyPortableRules'](arg1, arg2, arg3);
 }
 
 export function AutoBackupDatabase() {
@@ -66,16 +78,48 @@ export function CheckShortcutTarget(arg1) {
   return window['go']['main']['App']['CheckShortcutTarget'](arg1);
 }
 
+export function ChooseShortcutIcon(arg1) {
+  return window['go']['main']['App']['ChooseShortcutIcon'](arg1);
+}
+
 export function CleanOldBackups(arg1) {
   return window['go']['main']['App']['CleanOldBackups'](arg1);
+}
+
+export function ClearAIClassifyCache() {
+  return window['go']['main']['App']['ClearAIClassifyCache']();
+}
+
+export function ClearBookmarks() {
+  return window['go']['main']['App']['ClearBookmarks']();
+}
+
+export function ClearClipboardFavorites(arg1) {
+  return window['go']['main']['App']['ClearClipboardFavorites'](arg1);
+}
+
+export function ClearPortableIconCache(arg1) {
+  return window['go']['main']['App']['ClearPortableIconCache'](arg1);
 }
 
 export function CreateCategory(arg1) {
   return window['go']['main']['App']['CreateCategory'](arg1);
 }
 
+export function DeleteBookmark(arg1) {
+  return window['go']['main']['App']['DeleteBookmark'](arg1);
+}
+
 export function DeleteCategory(arg1) {
   return window['go']['main']['App']['DeleteCategory'](arg1);
+}
+
+export function DeleteCollectionTag(arg1) {
+  return window['go']['main']['App']['DeleteCollectionTag'](arg1);
+}
+
+export function DeleteNote(arg1, arg2) {
+  return window['go']['main']['App']['DeleteNote'](arg1, arg2);
 }
 
 export function DeleteShortcut(arg1) {
@@ -86,16 +130,32 @@ export function DownloadUpdate() {
   return window['go']['main']['App']['DownloadUpdate']();
 }
 
+export function ExportBookmarks() {
+  return window['go']['main']['App']['ExportBookmarks']();
+}
+
 export function ExportData() {
   return window['go']['main']['App']['ExportData']();
+}
+
+export function ExportPortableRules() {
+  return window['go']['main']['App']['ExportPortableRules']();
 }
 
 export function GenerateShortcutsFromScan(arg1, arg2, arg3) {
   return window['go']['main']['App']['GenerateShortcutsFromScan'](arg1, arg2, arg3);
 }
 
+export function GetAIClassifyOptions() {
+  return window['go']['main']['App']['GetAIClassifyOptions']();
+}
+
 export function GetAISettings() {
   return window['go']['main']['App']['GetAISettings']();
+}
+
+export function GetAudioState() {
+  return window['go']['main']['App']['GetAudioState']();
 }
 
 export function GetAutoStart() {
@@ -122,8 +182,20 @@ export function GetDesktopFenceState() {
   return window['go']['main']['App']['GetDesktopFenceState']();
 }
 
+export function GetDesktopIconsVisible() {
+  return window['go']['main']['App']['GetDesktopIconsVisible']();
+}
+
+export function GetDesktopMigrationState() {
+  return window['go']['main']['App']['GetDesktopMigrationState']();
+}
+
 export function GetDesktopWidgetSettings() {
   return window['go']['main']['App']['GetDesktopWidgetSettings']();
+}
+
+export function GetEdgeBarSettings() {
+  return window['go']['main']['App']['GetEdgeBarSettings']();
 }
 
 export function GetHotCornerSettings() {
@@ -138,12 +210,24 @@ export function GetOverview() {
   return window['go']['main']['App']['GetOverview']();
 }
 
+export function GetPortableIconCacheStats() {
+  return window['go']['main']['App']['GetPortableIconCacheStats']();
+}
+
+export function GetPortableRulesSummary() {
+  return window['go']['main']['App']['GetPortableRulesSummary']();
+}
+
 export function GetSettingsBundle() {
   return window['go']['main']['App']['GetSettingsBundle']();
 }
 
 export function GetShortcutTarget(arg1) {
   return window['go']['main']['App']['GetShortcutTarget'](arg1);
+}
+
+export function GetSystemMetrics() {
+  return window['go']['main']['App']['GetSystemMetrics']();
 }
 
 export function GetSystemTheme() {
@@ -160,6 +244,10 @@ export function GetUpdateState() {
 
 export function HotkeysPaused() {
   return window['go']['main']['App']['HotkeysPaused']();
+}
+
+export function ImportBookmarks(arg1, arg2) {
+  return window['go']['main']['App']['ImportBookmarks'](arg1, arg2);
 }
 
 export function ImportData() {
@@ -186,12 +274,44 @@ export function LaunchShortcutAsAdmin(arg1) {
   return window['go']['main']['App']['LaunchShortcutAsAdmin'](arg1);
 }
 
+export function LaunchShortcutAsUser(arg1) {
+  return window['go']['main']['App']['LaunchShortcutAsUser'](arg1);
+}
+
 export function ListBackups() {
   return window['go']['main']['App']['ListBackups']();
 }
 
+export function ListBookmarks(arg1) {
+  return window['go']['main']['App']['ListBookmarks'](arg1);
+}
+
+export function ListClipboardFavorites() {
+  return window['go']['main']['App']['ListClipboardFavorites']();
+}
+
+export function ListNotes() {
+  return window['go']['main']['App']['ListNotes']();
+}
+
 export function ListOpenWindows() {
   return window['go']['main']['App']['ListOpenWindows']();
+}
+
+export function ListPlugins() {
+  return window['go']['main']['App']['ListPlugins']();
+}
+
+export function ListShortcutArchives() {
+  return window['go']['main']['App']['ListShortcutArchives']();
+}
+
+export function ListShortcutCollections() {
+  return window['go']['main']['App']['ListShortcutCollections']();
+}
+
+export function ListShortcutStyles() {
+  return window['go']['main']['App']['ListShortcutStyles']();
 }
 
 export function ListShortcuts(arg1) {
@@ -202,8 +322,24 @@ export function ListWebSearches() {
   return window['go']['main']['App']['ListWebSearches']();
 }
 
+export function LoadHomeWallpaper(arg1) {
+  return window['go']['main']['App']['LoadHomeWallpaper'](arg1);
+}
+
 export function LogFrontend(arg1) {
   return window['go']['main']['App']['LogFrontend'](arg1);
+}
+
+export function ManagePlugin(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ManagePlugin'](arg1, arg2, arg3);
+}
+
+export function MigrateDesktop(arg1) {
+  return window['go']['main']['App']['MigrateDesktop'](arg1);
+}
+
+export function MigrateDesktopWithVisibility(arg1, arg2) {
+  return window['go']['main']['App']['MigrateDesktopWithVisibility'](arg1, arg2);
 }
 
 export function MoveCategory(arg1, arg2) {
@@ -212,6 +348,10 @@ export function MoveCategory(arg1, arg2) {
 
 export function OpenBackupsDir() {
   return window['go']['main']['App']['OpenBackupsDir']();
+}
+
+export function OpenClipboardSettings() {
+  return window['go']['main']['App']['OpenClipboardSettings']();
 }
 
 export function OpenConfigDir() {
@@ -266,16 +406,60 @@ export function PickShortcutFile() {
   return window['go']['main']['App']['PickShortcutFile']();
 }
 
+export function PlaceDesktopTile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PlaceDesktopTile'](arg1, arg2, arg3);
+}
+
+export function PreviewBookmarks(arg1) {
+  return window['go']['main']['App']['PreviewBookmarks'](arg1);
+}
+
+export function PreviewDesktopMigration() {
+  return window['go']['main']['App']['PreviewDesktopMigration']();
+}
+
 export function PreviewOutputShortcuts(arg1) {
   return window['go']['main']['App']['PreviewOutputShortcuts'](arg1);
+}
+
+export function PreviewPluginFile() {
+  return window['go']['main']['App']['PreviewPluginFile']();
+}
+
+export function PreviewPortableRules() {
+  return window['go']['main']['App']['PreviewPortableRules']();
+}
+
+export function ReadClipboardCurrentText(arg1) {
+  return window['go']['main']['App']['ReadClipboardCurrentText'](arg1);
+}
+
+export function ReadClipboardHistory(arg1) {
+  return window['go']['main']['App']['ReadClipboardHistory'](arg1);
+}
+
+export function RefreshDesktopIcons() {
+  return window['go']['main']['App']['RefreshDesktopIcons']();
+}
+
+export function RefreshPluginCatalog() {
+  return window['go']['main']['App']['RefreshPluginCatalog']();
 }
 
 export function RefreshWidgetWeather() {
   return window['go']['main']['App']['RefreshWidgetWeather']();
 }
 
+export function RemoveClipboardFavorite(arg1) {
+  return window['go']['main']['App']['RemoveClipboardFavorite'](arg1);
+}
+
 export function RemoveDuplicateShortcuts(arg1) {
   return window['go']['main']['App']['RemoveDuplicateShortcuts'](arg1);
+}
+
+export function RemoveShortcutArchive(arg1, arg2) {
+  return window['go']['main']['App']['RemoveShortcutArchive'](arg1, arg2);
 }
 
 export function RenameCategory(arg1, arg2) {
@@ -288,6 +472,10 @@ export function ReorderShortcuts(arg1, arg2) {
 
 export function ResetDatabase() {
   return window['go']['main']['App']['ResetDatabase']();
+}
+
+export function ResetShortcutIcon(arg1) {
+  return window['go']['main']['App']['ResetShortcutIcon'](arg1);
 }
 
 export function ResetWindowPosition() {
@@ -306,6 +494,14 @@ export function RestoreDesktopIconLayout() {
   return window['go']['main']['App']['RestoreDesktopIconLayout']();
 }
 
+export function RestoreDesktopMigration(arg1) {
+  return window['go']['main']['App']['RestoreDesktopMigration'](arg1);
+}
+
+export function RestoreShortcutArchive(arg1, arg2) {
+  return window['go']['main']['App']['RestoreShortcutArchive'](arg1, arg2);
+}
+
 export function RevealPath(arg1) {
   return window['go']['main']['App']['RevealPath'](arg1);
 }
@@ -314,16 +510,44 @@ export function RunCommand(arg1) {
   return window['go']['main']['App']['RunCommand'](arg1);
 }
 
+export function SaveAIClassifyOptions(arg1, arg2) {
+  return window['go']['main']['App']['SaveAIClassifyOptions'](arg1, arg2);
+}
+
 export function SaveAISettings(arg1) {
   return window['go']['main']['App']['SaveAISettings'](arg1);
+}
+
+export function SaveBookmark(arg1, arg2) {
+  return window['go']['main']['App']['SaveBookmark'](arg1, arg2);
+}
+
+export function SaveClipboardFavorite(arg1) {
+  return window['go']['main']['App']['SaveClipboardFavorite'](arg1);
+}
+
+export function SaveCollectionTag(arg1, arg2) {
+  return window['go']['main']['App']['SaveCollectionTag'](arg1, arg2);
 }
 
 export function SaveDesktopWidgetSettings(arg1) {
   return window['go']['main']['App']['SaveDesktopWidgetSettings'](arg1);
 }
 
+export function SaveEdgeBarSettings(arg1) {
+  return window['go']['main']['App']['SaveEdgeBarSettings'](arg1);
+}
+
+export function SaveHomeTheme(arg1, arg2) {
+  return window['go']['main']['App']['SaveHomeTheme'](arg1, arg2);
+}
+
 export function SaveHotCornerSettings(arg1) {
   return window['go']['main']['App']['SaveHotCornerSettings'](arg1);
+}
+
+export function SaveNote(arg1) {
+  return window['go']['main']['App']['SaveNote'](arg1);
 }
 
 export function SaveOutputPath(arg1) {
@@ -334,12 +558,32 @@ export function SaveSettingsBundle(arg1) {
   return window['go']['main']['App']['SaveSettingsBundle'](arg1);
 }
 
+export function ScanCandidate(arg1, arg2) {
+  return window['go']['main']['App']['ScanCandidate'](arg1, arg2);
+}
+
+export function ScanLibraryMatches(arg1) {
+  return window['go']['main']['App']['ScanLibraryMatches'](arg1);
+}
+
 export function ScanPrograms(arg1) {
   return window['go']['main']['App']['ScanPrograms'](arg1);
 }
 
+export function ScanProgramsReport(arg1) {
+  return window['go']['main']['App']['ScanProgramsReport'](arg1);
+}
+
+export function SearchBookmarks(arg1) {
+  return window['go']['main']['App']['SearchBookmarks'](arg1);
+}
+
 export function SearchFiles(arg1, arg2) {
   return window['go']['main']['App']['SearchFiles'](arg1, arg2);
+}
+
+export function SearchTaggedShortcuts(arg1) {
+  return window['go']['main']['App']['SearchTaggedShortcuts'](arg1);
 }
 
 export function SearchWeatherCity(arg1) {
@@ -350,8 +594,20 @@ export function SetAlwaysOnTop(arg1) {
   return window['go']['main']['App']['SetAlwaysOnTop'](arg1);
 }
 
+export function SetAudioMuted(arg1) {
+  return window['go']['main']['App']['SetAudioMuted'](arg1);
+}
+
+export function SetAudioVolume(arg1) {
+  return window['go']['main']['App']['SetAudioVolume'](arg1);
+}
+
 export function SetAutoStart(arg1) {
   return window['go']['main']['App']['SetAutoStart'](arg1);
+}
+
+export function SetCompactPanel(arg1) {
+  return window['go']['main']['App']['SetCompactPanel'](arg1);
 }
 
 export function SetDesktopFenceColumns(arg1) {
@@ -362,8 +618,40 @@ export function SetDesktopFenceEnabled(arg1) {
   return window['go']['main']['App']['SetDesktopFenceEnabled'](arg1);
 }
 
+export function SetDesktopIconsVisible(arg1) {
+  return window['go']['main']['App']['SetDesktopIconsVisible'](arg1);
+}
+
+export function SetDesktopPanelSource(arg1) {
+  return window['go']['main']['App']['SetDesktopPanelSource'](arg1);
+}
+
+export function SetDesktopTile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetDesktopTile'](arg1, arg2, arg3);
+}
+
+export function SetDesktopTileScale(arg1, arg2) {
+  return window['go']['main']['App']['SetDesktopTileScale'](arg1, arg2);
+}
+
+export function SetDesktopTileStyle(arg1, arg2) {
+  return window['go']['main']['App']['SetDesktopTileStyle'](arg1, arg2);
+}
+
 export function SetHotkeysPaused(arg1) {
   return window['go']['main']['App']['SetHotkeysPaused'](arg1);
+}
+
+export function SetLauncherCorners(arg1) {
+  return window['go']['main']['App']['SetLauncherCorners'](arg1);
+}
+
+export function SetPluginSource(arg1, arg2) {
+  return window['go']['main']['App']['SetPluginSource'](arg1, arg2);
+}
+
+export function SetShortcutDirectory(arg1, arg2) {
+  return window['go']['main']['App']['SetShortcutDirectory'](arg1, arg2);
 }
 
 export function SetShortcutHotkey(arg1, arg2) {
@@ -382,6 +670,10 @@ export function SetWindowTheme(arg1) {
   return window['go']['main']['App']['SetWindowTheme'](arg1);
 }
 
+export function ShortcutIconOverride(arg1) {
+  return window['go']['main']['App']['ShortcutIconOverride'](arg1);
+}
+
 export function SystemCommands() {
   return window['go']['main']['App']['SystemCommands']();
 }
@@ -392,6 +684,10 @@ export function TargetExists(arg1) {
 
 export function TestAISettings(arg1) {
   return window['go']['main']['App']['TestAISettings'](arg1);
+}
+
+export function ToggleAudioMute() {
+  return window['go']['main']['App']['ToggleAudioMute']();
 }
 
 export function UndoDeleteShortcut(arg1) {
@@ -414,10 +710,22 @@ export function UpdateShortcutName(arg1, arg2) {
   return window['go']['main']['App']['UpdateShortcutName'](arg1, arg2);
 }
 
+export function UpdateShortcutTags(arg1, arg2, arg3) {
+  return window['go']['main']['App']['UpdateShortcutTags'](arg1, arg2, arg3);
+}
+
 export function UpdateShortcutTarget(arg1, arg2, arg3) {
   return window['go']['main']['App']['UpdateShortcutTarget'](arg1, arg2, arg3);
 }
 
+export function UsageSummary() {
+  return window['go']['main']['App']['UsageSummary']();
+}
+
 export function VacuumDatabase() {
   return window['go']['main']['App']['VacuumDatabase']();
+}
+
+export function VerifyShortcutArchive(arg1) {
+  return window['go']['main']['App']['VerifyShortcutArchive'](arg1);
 }

@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.files",
+  "version": "1.0.0",
+  "name": "文件搜索",
+  "author": "GGDesk",
+  "summary": "使用本机 Everything 索引搜索文件和文件夹。",
+  "tool": "files",
+  "features": [
+    "本机文件索引",
+    "打开文件",
+    "定位文件"
+  ]
+}

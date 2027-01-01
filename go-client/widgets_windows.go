@@ -21,23 +21,42 @@ func (s *desktopFenceService) setWidgets(settings DesktopWidgetSettings) error {
 	if s.saveSetting == nil {
 		return errFenceUnsupported
 	}
-	widgets := settings.normalize()
+	s.panelMu.Lock()
+	defer s.panelMu.Unlock()
+	s.mu.Lock()
+	registry := s.panels.registry
+	unavailable := s.closed || registry != nil && !registry.widgets
+	s.mu.Unlock()
+	if unavailable {
+		return errFenceUnsupported
+	}
+	widgets := registry.allowWidgets(settings.normalize())
 	// 先写配置再换内存里的那份（不拿着 mu 调 saveSetting）。
 	s.saveSetting(settingWidgets, encodeWidgetSettings(widgets))
 	s.saveSetting(settingWidgetsPos, widgets.Position)
 	s.mu.Lock()
 	s.widgets = widgets
+	if !widgets.Bluetooth {
+		s.bluetooth = nil
+	}
 	on := len(widgets.enabledKinds()) > 0
-	enabled := s.enabled
+	enabled := s.enabled && len(s.specs) > 0 || len(s.panels.kinds()) > 0
 	hadLayer := s.lastKey != ""
 	s.mu.Unlock()
+	if widgets.Weather {
+		s.startWeatherLoop()
+	} else {
+		s.stopWeatherLoop()
+	}
 	if on || enabled {
 		s.startLayer()
-		go s.refreshLoop()
+		s.startPolling()
 		go s.refresh()
-	} else if hadLayer {
-		// 格子和小组件都关了：让图层把最后画上去的东西撤掉、藏起来。
-		go s.refresh()
+	} else {
+		s.stopPolling()
+		if hadLayer {
+			go s.refresh()
+		}
 	}
 	return nil
 }

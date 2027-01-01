@@ -1,0 +1,91 @@
+.gg-portable {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.gg-portable section { padding: 4px 0 20px; }
+.gg-portable section + section { border-top: 1px solid var(--line-strong); padding-top: 18px; }
+.gg-portable :is(h2,h3,p,dl,dd,ul) { margin: 0; }
+.gg-portable :is(.pt-heading,.pt-actions,.pt-pages,summary,h2,dt,.pt-draft) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gg-portable .pt-heading { justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.gg-portable .pt-heading > div:first-child { flex: 1 1 160px; min-width: 0; }
+.gg-portable :is(h2,h3) { color: var(--text-strong); font-size: 15px; font-weight: 600; }
+.gg-portable h3 { font-size: 13px; }
+.gg-portable .pt-heading p { color: var(--text-muted); margin-top: 4px; font-size: 12px; }
+.gg-portable svg { width: 16px; height: 16px; flex: none; }
+.gg-portable h2 svg { color: var(--accent-strong); }
+.gg-portable .pt-actions { flex-wrap: wrap; }
+.gg-portable .pt-counts {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  margin-top: 14px;
+  background: var(--surface);
+  border-radius: 8px;
+  box-shadow: var(--glass-inset);
+}
+.gg-portable .pt-counts:empty { display: none; }
+.gg-portable .pt-counts > div { min-width: 0; padding: 12px 14px; }
+.gg-portable dt { color: var(--text-muted); font-size: 12px; gap: 6px; }
+.gg-portable dt svg { width: 14px; height: 14px; }
+.gg-portable dd { font-size: 19px; font-weight: 550; margin-top: 3px; color: var(--text-strong); }
+.gg-portable .pt-draft { margin-top: 10px; font-size: 12px; color: var(--text-muted); }
+.gg-portable .pt-progress { color: var(--accent-strong); }
+.gg-portable :is(.pt-error,.pt-remove) { color: var(--danger); }
+.gg-portable .pt-add { color: var(--success); }
+.gg-portable .pt-preview { margin-top: 16px; border-top: 1px solid var(--line-strong); }
+.gg-portable .pt-preview .pt-heading { padding: 12px 0; flex-wrap: nowrap; }
+.gg-portable .pt-preview .pt-actions { margin-top: 14px; justify-content: flex-end; }
+.gg-portable .pt-change {
+  display: grid;
+  grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) 16px minmax(0,1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.gg-portable .pt-change :is(del,svg) { text-align: right; color: var(--text-muted); text-decoration: none; }
+.gg-portable .pt-change ins { color: var(--accent-strong); text-decoration: none; font-weight: 600; }
+.gg-portable details { border-top: 1px solid var(--line); }
+.gg-portable summary { cursor: pointer; list-style: none; padding: 9px 0; }
+.gg-portable summary span { flex: 1; }
+.gg-portable summary svg { color: var(--text-muted); }
+.gg-portable details[open] summary svg { transform: rotate(90deg); }
+.gg-portable summary:hover { color: var(--accent-strong); }
+.gg-portable details ul {
+  max-height: min(32vh,240px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  list-style: none;
+  padding: 6px 12px;
+  background: var(--surface-soft);
+  border-radius: 6px;
+}
+.gg-portable details li { display: flex; gap: 10px; padding: 3px 0; font-family: var(--mono); font-size: 12px; }
+.gg-portable details bdi { color: var(--text); min-width: 0; }
+.gg-portable .pt-pages { justify-content: center; color: var(--text-muted); font-size: 12px; }
+.gg-portable .pt-pages output { min-width: 70px; text-align: center; }
+@container (max-width: 590px) {
+  .gg-portable .pt-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .gg-portable .pt-counts > div { padding: 10px 12px; }
+}
+@container (max-width: 430px) {
+  .gg-portable section > .pt-heading { flex-direction: column; align-items: start; }
+  .gg-portable section > .pt-heading > div:first-child { flex: none; }
+  #app .main-settings .gg-portable .compact { padding-inline: 10px; font-size: 12px; }
+  .gg-portable .pt-change { grid-template-columns: minmax(0,1fr) 16px minmax(0,1fr); gap: 4px; }
+  .gg-portable .pt-change span { grid-column: 1 / -1; font-weight: 550; }
+  .gg-portable .pt-change del { text-align: left; }
+}
+@container (max-width: 275px) {
+  .gg-portable .pt-counts { grid-template-columns: minmax(0,1fr); }
+  .gg-portable .pt-counts > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-block: 6px; }
+  .gg-portable dd { font-size: 15px; margin: 0; }
+}

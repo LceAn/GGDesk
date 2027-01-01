@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "ggdesk.switcher",
+  "version": "1.0.0",
+  "name": "窗口切换",
+  "author": "GGDesk",
+  "summary": "在已打开的窗口中按标题和进程名查找并切换。",
+  "tool": "switcher",
+  "features": [
+    "搜索窗口",
+    "切换窗口"
+  ]
+}

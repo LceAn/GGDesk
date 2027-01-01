@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/xml"
-	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -57,6 +56,7 @@ const (
 	shgfiDisplayName  = 0x000000200 // SHGFI_DISPLAYNAME
 	shgfiIconLocation = 0x000001000 // SHGFI_ICONLOCATION：只查图标所在的资源文件与序号
 	shgfiPIDL         = 0x000000008 // SHGFI_PIDL：第一个参数是 PIDL 而不是路径
+	shgfiUseAttrs     = 0x000000010 // SHGFI_USEFILEATTRIBUTES: ask for the file type without opening its target.
 )
 
 const (
@@ -88,21 +88,35 @@ var iconCache sync.Map
 
 // invalidateIconCache 清掉进程内与磁盘缓存里指定目标的图标。
 // 修改目标路径后旧图标必须作废，否则会显示上一个程序的图标。
-func (a *App) invalidateIconCache(targets []string) {
-	seen := map[string]bool{}
-	db := a.currentDB()
+func (a *App) invalidateIconCache(targets []string) error {
+	seen := make(map[string]bool, len(targets))
 	for _, target := range targets {
 		key := strings.TrimSpace(target)
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		iconCache.Delete(iconCacheKey(key))
-		// 当前版本前缀 + 无前缀的历史键，一起清掉。
-		if db != nil {
-			_, _ = db.Exec(`DELETE FROM icon_cache WHERE key = ? OR key = ?`, iconCacheKey(key), key)
+		if key != "" {
+			seen[key] = true
+			iconCache.Delete(iconCacheKey(key))
 		}
 	}
+	db := a.currentDB()
+	if len(seen) == 0 || db == nil {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare("DELETE FROM icon_cache WHERE key IN (?, ?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for key := range seen {
+		if _, err = stmt.Exec(iconCacheKey(key), key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // clearIconMemoryCache 清空进程内图标缓存（重置或恢复数据库后调用）。
@@ -127,6 +141,17 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType, name string) string {
 	if target == "" {
 		return ""
 	}
+	// Preview is transient: never queue database writes ahead of the snapshot.
+	if sourceType == "desktop_preview" {
+		if isShellVirtualPath(target) {
+			icon, _ := extractIconDataURL(target, "", "desktop_shell", name, target)
+			return icon
+		}
+		if isDesktopLink(target) {
+			return desktopLinkIcon(target)
+		}
+		return desktopFileIcon(target)
+	}
 	// key 带尺寸版本号：提取规格升级后旧缓存自然失效，由 VACUUM 清理孤儿行。
 	cacheKey := iconCacheKey(target)
 	// 系统命令的图标写在命令定义里，不随磁盘上的文件走：只放内存，不落盘。
@@ -148,7 +173,13 @@ func (a *App) GetIconBase64(exePath, lnkPath, sourceType, name string) string {
 	dataURL, upscaled := extractIconDataURL(exePath, lnkPath, sourceType, name, target)
 	// 空结果同样落缓存：目标文件已删除的条目不值得每次启动重试。
 	// 「放大的小图」只留在内存里：下次启动会重试更高清的来源，不让一次不理想的解析被永久固化。
-	if (dataURL == "" || !upscaled) && !memoryOnly {
+	if isDesktopLink(target) && !memoryOnly {
+		// Finish link writes before a subsequent refresh can invalidate them.
+		// A disconnected target should be retried the next time GGDesk starts.
+		if db := a.currentDB(); db != nil && dataURL != "" {
+			_, _ = db.Exec("INSERT OR REPLACE INTO icon_cache (key, data_url) VALUES (?, ?)", cacheKey, dataURL)
+		}
+	} else if (dataURL == "" || !upscaled) && !memoryOnly {
 		a.storeIconOnDisk(cacheKey, dataURL)
 	}
 	if !adHoc {
@@ -167,6 +198,16 @@ func isAdHocIconSource(sourceType string) bool {
 // extractIconDataURL 是不带缓存的图标提取，按清晰度从高到低依次尝试各条来源。
 // target 是主目标（exe 优先，其次 lnk）。第二个返回值表示这是「放大的小图」。
 func extractIconDataURL(exePath, lnkPath, sourceType, name, target string) (dataURL string, upscaled bool) {
+	if isDesktopLink(target) {
+		return desktopLinkIcon(target), false
+	}
+	if sourceType == "desktop_shell" && isShellVirtualPath(target) {
+		withComShell(func() { dataURL = shellNamespaceIconToBase64(strings.TrimPrefix(target, "shell:")) })
+		return dataURL, false
+	}
+	if sourceType == "desktop_file" || sourceType == "folder" {
+		return desktopFileIcon(target), false
+	}
 	// 系统命令的图标写在命令定义里（系统资源、Shell 命名空间项或目标文件），不走文件提取。
 	if sourceType == "system" {
 		cmd, ok := lookupSystemCommand(target)
@@ -292,7 +333,6 @@ func fileIconToBase64(path string) string {
 	}
 	dataURL, err := pngDataURL(scaleIconTo(img, launcherIconSize))
 	if err != nil {
-		lastSHGetFileError = "encode: " + err.Error()
 		return ""
 	}
 	return dataURL
@@ -560,19 +600,8 @@ func defExtractIcon(location string, index, size int) uintptr {
 // systemAssignedIcon 处理「文件自己没有图标资源」的目标（文件夹、部分系统组件）：
 // 先问系统这个目标该用哪个图标文件的第几号图标，再去那个资源文件里取原生大图。
 func systemAssignedIcon(path string) *image.RGBA {
-	pPath, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil
-	}
-	var fi shfileinfo
-	ret, _, _ := procSHGetFileInfo.Call(
-		uintptr(unsafe.Pointer(pPath)),
-		0,
-		uintptr(unsafe.Pointer(&fi)),
-		unsafe.Sizeof(fi),
-		shgfiIconLocation,
-	)
-	if ret == 0 {
+	fi, ok := shellFileInfo(path, shgfiIconLocation)
+	if !ok {
 		return nil
 	}
 	location := strings.Trim(windows.UTF16ToString(fi.szDispName[:]), `"`)
@@ -582,33 +611,51 @@ func systemAssignedIcon(path string) *image.RGBA {
 	return bestIconResource(location, int(fi.iIcon))
 }
 
+// Serialize access to the Shell's shared image list during cold start. Native
+// resource extraction, resizing and PNG encoding remain concurrent.
+var shellFileInfoMu sync.Mutex
+
+// SHGetFileInfoW requires COM on the calling thread, including file and directory lookups.
+func shellFileInfo(path string, flags uintptr) (fi shfileinfo, ok bool) {
+	pPath, err := windows.UTF16PtrFromString(path)
+	if err != nil || path == "" {
+		return fi, false
+	}
+	shellFileInfoMu.Lock()
+	defer shellFileInfoMu.Unlock()
+	withComShell(func() {
+		ret, _, _ := procSHGetFileInfo.Call(
+			uintptr(unsafe.Pointer(pPath)), 0, uintptr(unsafe.Pointer(&fi)), unsafe.Sizeof(fi), flags,
+		)
+		// A busy file-specific handler can return no icon. Keep missing paths
+		// missing, but let existing files use the registered type icon.
+		if flags == shellGetIcon && fi.hIcon == 0 && filepath.IsAbs(path) {
+			if info, statErr := os.Stat(path); statErr == nil {
+				attrs := uintptr(windows.FILE_ATTRIBUTE_NORMAL)
+				if info.IsDir() {
+					attrs = windows.FILE_ATTRIBUTE_DIRECTORY
+				}
+				ret, _, _ = procSHGetFileInfo.Call(
+					uintptr(unsafe.Pointer(pPath)), attrs, uintptr(unsafe.Pointer(&fi)), unsafe.Sizeof(fi), flags|shgfiUseAttrs,
+				)
+			}
+		}
+		ok = ret != 0
+	})
+	return fi, ok
+}
+
 // extractHIcon 调 SHGetFileInfoW 获取大图标 HICON（系统图标缓存里的 32px 版本）。
 func extractHIcon(path string) uintptr {
-	pPath, _ := windows.UTF16PtrFromString(path)
-	var fi shfileinfo
-	flags := uintptr(shellGetIcon) // SHGFI_ICON（隐含 LARGEICON）
-	// SHGetFileInfoW(pszPath, dwFileAttributes, psfi, cbFileInfo, uFlags)
-	ret, _, lastErr := procSHGetFileInfo.Call(
-		uintptr(unsafe.Pointer(pPath)),
-		0,
-		uintptr(unsafe.Pointer(&fi)),
-		unsafe.Sizeof(fi),
-		flags,
-	)
-	if ret == 0 {
-		// 调试用：记录失败原因。
-		lastSHGetFileError = "ret=0 lastErr=" + lastErr.Error()
-		return 0
-	}
-	if fi.hIcon == 0 {
-		lastSHGetFileError = fmt.Sprintf("ret=%d 但 hIcon=0（可能 flags 或结构布局问题）", ret)
+	fi, ok := shellFileInfo(path, shellGetIcon)
+	if !ok {
+		if fi.hIcon != 0 {
+			procDestroyIcon.Call(fi.hIcon)
+		}
 		return 0
 	}
 	return fi.hIcon
 }
-
-// 保存最近一次 SHGetFileInfo 失败信息，供测试/调试。
-var lastSHGetFileError string
 
 // withComShell 把 fn 放在「锁定 OS 线程 + 已初始化 STA COM」的环境里执行。
 // Shell 的 COM 接口按线程区分初始化状态，而 goroutine 随时可能被调度到别的线程，
@@ -617,8 +664,12 @@ var lastSHGetFileError string
 func withComShell(fn func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err == nil {
-		defer ole.CoUninitialize()
+	// S_FALSE is a successful nested initialization; it also needs a matching release.
+	err := windows.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	if err == nil || err == syscall.Errno(windows.S_FALSE) {
+		defer windows.CoUninitialize()
+	} else if err != syscall.Errno(windows.RPC_E_CHANGED_MODE) {
+		return
 	}
 	fn()
 }
@@ -709,19 +760,8 @@ func buildStartMenuIndex(roots []string) map[string]string {
 
 // shellDisplayName 问 Shell 一个文件的显示名（含快捷方式的本地化名称）；拿不到时返回空。
 func shellDisplayName(path string) string {
-	pPath, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return ""
-	}
-	var fi shfileinfo
-	ret, _, _ := procSHGetFileInfo.Call(
-		uintptr(unsafe.Pointer(pPath)),
-		0,
-		uintptr(unsafe.Pointer(&fi)),
-		unsafe.Sizeof(fi),
-		shgfiDisplayName,
-	)
-	if ret == 0 {
+	fi, ok := shellFileInfo(path, shgfiDisplayName)
+	if !ok {
 		return ""
 	}
 	return windows.UTF16ToString(fi.szDispName[:])
@@ -759,8 +799,99 @@ func startMenuShortcutImage(name string) *image.RGBA {
 // shortcutTargetIcon 取 .lnk 指向程序的图标原图：优先用快捷方式自带的图标位置，
 // 没有单独设置时用它的目标文件。
 func shortcutTargetIcon(lnk string) *image.RGBA {
-	location, index := shortcutIconSource(lnk)
+	location, index, target := shortcutIconPaths(lnk)
+	if img := localLinkResource(lnk, location, index); img != nil {
+		return img
+	}
+	if index != 0 || !strings.EqualFold(location, target) {
+		return localLinkResource(lnk, target, 0)
+	}
+	return nil
+}
+
+func isDesktopLink(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".lnk", ".url", ".appref-ms":
+		return filepath.IsAbs(path)
+	}
+	return false
+}
+
+// Honor an explicit icon (including a negative resource ID) before trying the
+// executable. An Internet shortcut must not fetch a remote IconFile.
+func localLinkResource(link, location string, index int) *image.RGBA {
+	location = strings.Trim(strings.TrimSpace(location), `"`)
+	if location == "" || strings.Contains(location, "://") {
+		return nil
+	}
+	if expanded, err := expandEnvStrings(location); err == nil {
+		location = expanded
+	}
+	if filepath.IsLocal(location) {
+		location = filepath.Join(filepath.Dir(link), location)
+	}
+	if !localDesktopPath(location) || isDesktopLink(location) {
+		return nil
+	}
 	return iconResourceImage(location, index)
+}
+
+// Request the system image index without SHGFI_ICON's shortcut arrow.
+func desktopListImage(path string) (img *image.RGBA) {
+	if fi, ok := shellFileInfo(path, shgfiSysIconIndex); ok {
+		withComShell(func() {
+			for _, size := range []int{shilExtraLarge, shilLarge} {
+				if img = imageListIcon(size, int(fi.iIcon)); img != nil {
+					break
+				}
+			}
+		})
+	}
+	return img
+}
+
+func desktopFileIcon(path string) string {
+	if data := fileIconToBase64(path); data != "" {
+		return data
+	}
+	img := desktopListImage(path)
+	if img == nil && localDesktopPath(path) {
+		// A busy file handler can leave an existing item without an image.
+		if info, err := os.Stat(path); err == nil {
+			index := 0
+			if info.IsDir() {
+				index = 3
+			}
+			img = iconResourceImage(filepath.Join(os.Getenv("SystemRoot"), "System32", "shell32.dll"), index)
+		}
+	}
+	if img == nil {
+		return ""
+	}
+	data, _ := pngDataURL(scaleIconTo(img, launcherIconSize))
+	return data
+}
+
+func desktopLinkIcon(path string) string {
+	if !localDesktopPath(path) {
+		return ""
+	}
+	var img *image.RGBA
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".lnk":
+		img = shortcutTargetIcon(path)
+	case ".url":
+		location, index := internetShortcutIconSource(path)
+		img = localLinkResource(path, location, index)
+	}
+	if img == nil {
+		img = desktopListImage(path)
+	}
+	if img == nil {
+		return ""
+	}
+	data, _ := pngDataURL(scaleIconTo(img, launcherIconSize))
+	return data
 }
 
 // internetShortcutImage 取 .url 快捷方式的图标原图：
@@ -797,8 +928,8 @@ func shellFactoryIconToBase64(parseName string) string {
 	}
 	var hbm uintptr
 	withComShell(func() {
-		// IID_IShellItem: 43826d1e-e718-42ee-bc55-a1e268c37e95
-		shellItemIID := syscall.GUID{Data1: 0x43826d1e, Data2: 0xe718, Data3: 0x42ee, Data4: [8]byte{0xbc, 0x55, 0xa1, 0xe2, 0x68, 0xc3, 0x7e, 0x95}}
+		// IID_IShellItem
+		shellItemIID := syscall.GUID{Data1: 0x43826d1e, Data2: 0xe718, Data3: 0x42ee, Data4: [8]byte{0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe}}
 		// IID_IShellItemImageFactory: bcc18b79-ba16-442f-80c4-8a59c30c463b
 		factoryIID := syscall.GUID{Data1: 0xbcc18b79, Data2: 0xba16, Data3: 0x442f, Data4: [8]byte{0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x04, 0x63, 0x3b}}
 
@@ -828,17 +959,17 @@ func shellFactoryIconToBase64(parseName string) string {
 		}
 		defer iunknownRelease(factory)
 
-		type sizeT struct{ CX, CY int32 }
 		// GetImage(size, flags, *hbitmap) —— vtable 索引 3。
 		// 先按「只要图标、允许更大」要 256；拿不到再按 48 要（默认等比缩放到请求尺寸）。
 		for _, request := range []struct {
 			size  int32
 			flags uintptr
 		}{{256, siigbfIconOnly | siigbfBiggerSizeOK}, {48, siigbfIconOnly}} {
-			sz := sizeT{CX: request.size, CY: request.size}
+			// SIZE is two LONGs passed by value in the 64-bit Windows ABI.
+			sz := uint64(request.size) | uint64(request.size)<<32
 			hr, _, _ = syscall.Syscall6(iunknownVtable(factory, 3), 4,
 				uintptr(factory),
-				uintptr(unsafe.Pointer(&sz)),
+				uintptr(sz),
 				request.flags,
 				uintptr(unsafe.Pointer(&hbm)),
 				0, 0,

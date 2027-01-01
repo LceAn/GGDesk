@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,17 +22,23 @@ import (
 const defaultCategory = "默认"
 
 // appVersion 展示在「关于」页，随发布手动更新。
-const appVersion = "1.9.0"
+const appVersion = "2.0.0"
 
 type App struct {
-	ctx        context.Context
-	db         *sql.DB
-	dbPath     string
-	candidates candidateCache
-	mu         sync.Mutex
+	ctx          context.Context
+	db           *sql.DB
+	dbPath       string
+	candidates   candidateCache
+	mu           sync.Mutex
+	windowModeMu sync.Mutex
+	compactPanel bool
 
 	// scanCancelled 由前端「停止扫描」置位，扫描循环在每个目录/文件处检查。
 	scanCancelled atomic.Bool
+	scanMu        sync.Mutex
+	scanEvent     func(string, any)
+	desktopMoveMu sync.Mutex
+	migration     migrationDesktop
 
 	// hotkey 管理全局热键和各快捷方式自己的启动热键；在 startup 里按配置注册。
 	hotkey *hotkeyService
@@ -49,8 +54,10 @@ type App struct {
 	tray *trayService
 
 	// fence 是桌面格子：读、挪桌面的图标，把格子画在桌面上。
-	fence   *desktopFenceService
-	corners *hotCornerService
+	plugins       *pluginStore
+	styleRevision atomic.Uint64
+	fence         *desktopFenceService
+	corners       *hotCornerService
 
 	// systemTheme 是系统（Windows）此刻的深浅色："light" / "dark"；桌面图层按它配色。
 	systemTheme string
@@ -61,6 +68,8 @@ type App struct {
 	// 自动更新：刚检查到的新版本（记着省得再问一次），和下载好、校验过、等着装的那份。
 	updateRelease *githubRelease
 	staged        *stagedUpdate
+	stopUpdates   context.CancelFunc
+	updatesClosed bool
 
 	// readSettings 是读设置包的另一条路，只给测试用（换成不碰真实 config.ini 的实现）；为空时走 GetSettingsBundle。
 	readSettings func() (SettingsBundle, error)
@@ -79,20 +88,26 @@ const scanResultEventName = "scan:results"
 // ScanProgress 描述一次扫描的实时进度。Total 未知（目录深度不可预判），
 // 因此只上报已发现数量与当前处理路径。
 type ScanProgress struct {
+	RequestID string `json:"requestId"`
 	Phase     string `json:"phase"`
 	Found     int    `json:"found"`
 	Current   string `json:"current"`
 	Done      bool   `json:"done"`
 	Cancelled bool   `json:"cancelled"`
+	Skipped   int    `json:"skipped"`
+	Merged    int    `json:"merged"`
+	Limited   bool   `json:"limited"`
+	Warning   string `json:"warning,omitempty"`
 }
 
 type Overview struct {
-	DBPath      string   `json:"dbPath"`
-	Total       int      `json:"total"`
-	Categories  []string `json:"categories"`
-	Accent      string   `json:"accent"`
-	RuntimeNote string   `json:"runtimeNote"`
-	Version     string   `json:"version"`
+	Desktop     DesktopMigrationState `json:"desktop"`
+	DBPath      string                `json:"dbPath"`
+	Total       int                   `json:"total"`
+	Categories  []string              `json:"categories"`
+	Accent      string                `json:"accent"`
+	RuntimeNote string                `json:"runtimeNote"`
+	Version     string                `json:"version"`
 }
 
 type Shortcut struct {
@@ -114,16 +129,21 @@ type Shortcut struct {
 }
 
 type ShortcutFilter struct {
-	Category string `json:"category"`
-	Query    string `json:"query"`
-	SortBy   string `json:"sortBy"`
+	DesktopOnly bool   `json:"desktopOnly"`
+	Category    string `json:"category"`
+	Query       string `json:"query"`
+	SortBy      string `json:"sortBy"`
 }
 
 type ScanOptions struct {
-	CustomPath       string `json:"customPath"`
-	IncludeStartMenu bool   `json:"includeStartMenu"`
-	IncludeUWP       bool   `json:"includeUWP"`
-	Limit            int    `json:"limit"`
+	RequestID        string            `json:"requestId"`
+	CustomPath       string            `json:"customPath"`
+	IncludeStartMenu bool              `json:"includeStartMenu"`
+	IncludeUWP       bool              `json:"includeUWP"`
+	IncludeDesktop   bool              `json:"includeDesktop"`
+	IncludeLinks     bool              `json:"includeLinks"`
+	PreferredExes    map[string]string `json:"preferredExes"`
+	Limit            int               `json:"limit"`
 }
 
 type ScanResult struct {
@@ -133,6 +153,7 @@ type ScanResult struct {
 	Args         string        `json:"args"`
 	SelectedExes []string      `json:"selectedExes"`
 	AllExes      []ScanExeInfo `json:"allExes"`
+	CanIgnoreDir bool          `json:"canIgnoreDir"`
 	SourceType   string        `json:"sourceType"`
 	RootPath     string        `json:"rootPath"`
 	Category     string        `json:"category"`
@@ -147,10 +168,20 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	if err := a.ensureDB(); err != nil {
-		fmt.Println("database startup:", err)
+		log.Printf("database startup: %v", err)
 		return
 	}
+	// 先发布已验证的插件状态，避免热键或托盘在空注册表下执行操作。
+	if a.fence != nil {
+		a.fence.saveSetting = a.saveSettingValue
+		a.fence.progress = a.emitFenceProgress
+		a.fence.onWeather = a.emitWeather
+		if err := a.startDesktopPlugins(); err != nil {
+			log.Printf("plugin startup: %v", err)
+		}
+	}
 	if a.hotkey != nil {
+		a.reservePanelDefaults()
 		a.hotkey.onLaunch = a.launchFromHotkey
 		a.hotkey.summonPosition = a.popupPositionSetting
 		a.hotkey.start(ctx, a.hotkeySetting())
@@ -166,19 +197,14 @@ func (a *App) startup(ctx context.Context) {
 		a.tray.summonPosition = a.popupPositionSetting
 		a.tray.start(ctx)
 	}
-	if a.fence != nil {
-		a.fence.saveSetting = a.saveSettingValue
-		a.fence.progress = a.emitFenceProgress
-		a.fence.onWeather = a.emitWeather
-		a.fence.start()
-	}
+	a.syncEdgeBar()
 	if a.corners != nil {
 		a.corners.run = a.runCornerAction
 		a.corners.start(a.GetHotCornerSettings())
 	}
 	a.applyWindowTheme()
 	// 自动更新：后台隔一阵子看一眼有没有新版本；刚更新完的话，清理旧程序、告诉界面一声。
-	go a.updateCheckLoop()
+	a.syncUpdateChecks(false)
 	if a.justUpdated {
 		go removeReplacedExecutableLater()
 		if from, ok := takeInstalledMark(); ok {
@@ -299,15 +325,18 @@ func (a *App) ensureDB() error {
 		return err
 	}
 	db.SetMaxOpenConns(1)
-	a.db = db
-	a.dbPath = dbPath
-	if err := a.initSchema(); err != nil {
+	// 迁移和初始化全部成功后再发布连接，失败时允许下一次请求重新打开。
+	pending := &App{db: db}
+	if err := pending.initSchema(); err != nil {
+		db.Close()
 		return err
 	}
 	// PRAGMA optimize 让 SQLite 按实际使用情况整理统计信息与索引。
 	if _, err := db.Exec(`PRAGMA optimize`); err != nil {
+		db.Close()
 		return err
 	}
+	a.db, a.dbPath = db, dbPath
 	return nil
 }
 
@@ -341,6 +370,7 @@ func (a *App) initSchema() error {
 			key TEXT PRIMARY KEY,
 			data_url TEXT NOT NULL DEFAULT ''
 		)`,
+		shortcutStyleSchema,
 		`CREATE INDEX IF NOT EXISTS idx_shortcuts_category ON shortcuts(category)`,
 		`CREATE INDEX IF NOT EXISTS idx_shortcuts_is_pinned ON shortcuts(is_pinned)`,
 		`CREATE INDEX IF NOT EXISTS idx_shortcuts_added_at ON shortcuts(added_at)`,
@@ -399,7 +429,14 @@ func (a *App) initSchema() error {
 	if _, err := a.db.Exec(`DELETE FROM icon_cache WHERE key NOT LIKE ?`, iconCacheVersion+"|%"); err != nil {
 		return err
 	}
-	return a.backfillCategories()
+	if err := a.backfillCategories(); err != nil {
+		return err
+	}
+	// An unreadable snapshot must not make the rest of the launcher unusable.
+	if err := upgradeDesktopCategories(a.db); err != nil {
+		log.Printf("桌面分类升级暂未完成: %v", err)
+	}
+	return nil
 }
 
 func (a *App) ensureColumn(table, name, definition string) error {
@@ -464,7 +501,9 @@ func (a *App) GetOverview() (Overview, error) {
 	if err != nil {
 		return Overview{}, err
 	}
+	desktop, _ := a.GetDesktopMigrationState()
 	return Overview{
+		Desktop:     desktop,
 		DBPath:      a.dbPath,
 		Total:       total,
 		Categories:  categories,
@@ -484,6 +523,12 @@ const shortcutSelect = `SELECT id, name, COALESCE(exe_path, ''), COALESCE(lnk_pa
 func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
+	}
+	if (filter.SortBy == "smart" || filter.SortBy == "recent") && !a.extensionEnabled("ggdesk.insights") {
+		filter.SortBy = "name"
+	}
+	if filter.DesktopOnly {
+		return a.desktopShortcuts(filter)
 	}
 	orderBy := shortcutOrderBy(filter.SortBy)
 
@@ -521,6 +566,8 @@ func (a *App) ListShortcuts(filter ShortcutFilter) ([]Shortcut, error) {
 func shortcutOrderBy(sortBy string) string {
 	orderBy := "LOWER(name) ASC"
 	switch sortBy {
+	case "recent":
+		orderBy = "COALESCE(last_run_at, '') DESC, LOWER(name) ASC"
 	case "count":
 		orderBy = "run_count DESC, LOWER(name) ASC"
 	case "added":
@@ -848,11 +895,11 @@ func (a *App) TargetExists(target string) (bool, error) {
 	if key == "" {
 		return false, nil
 	}
-	existing, err := a.existingTargets()
+	existing, err := loadScanIndex(a.currentDB())
 	if err != nil {
 		return false, err
 	}
-	return existing[key], nil
+	return existing.contains(ScanResult{ExePath: target}), nil
 }
 
 // SetShortcutPinned 把快捷方式固定到列表最前，或取消固定。
@@ -925,6 +972,9 @@ func (a *App) LaunchShortcut(id int64) error {
 	}
 	// 系统命令（关机、锁屏、任务管理器……）不指向文件，按定义直接执行。
 	if s.SourceType == "system" {
+		if !a.pluginActive("ggdesk.system") {
+			return errPluginInactive
+		}
 		if err := executeSystemCommand(s.ExePath); err != nil {
 			return err
 		}
@@ -955,7 +1005,7 @@ func (a *App) LaunchShortcut(id int64) error {
 		a.markLaunched(id)
 		return nil
 	}
-	if err := launchTarget(target, shellArgs(target, s.Args)); err != nil {
+	if err := a.launchWithOptions(s, target, false); err != nil {
 		return err
 	}
 	a.markLaunched(id)
@@ -991,8 +1041,7 @@ func (a *App) LaunchShortcutAsAdmin(id int64) error {
 	if s.SourceType == "folder" {
 		return errors.New("文件夹不支持管理员启动")
 	}
-	args := shellArgs(target, s.Args)
-	if err := launchElevated(target, args); err != nil {
+	if err := a.launchWithOptions(s, target, true); err != nil {
 		return err
 	}
 	a.markLaunched(id)
@@ -1007,7 +1056,7 @@ func (a *App) GetShortcutTarget(id int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if s.SourceType == "url" && strings.TrimSpace(s.ExePath) != "" {
+	if (s.SourceType == "url" || s.SourceType == "desktop_shell") && strings.TrimSpace(s.ExePath) != "" {
 		return strings.TrimSpace(s.ExePath), nil
 	}
 	if s.SourceType == "system" {
@@ -1093,395 +1142,10 @@ func (a *App) getShortcut(id int64) (Shortcut, error) {
 	return s, err
 }
 
-func (a *App) ScanPrograms(options ScanOptions) (results []ScanResult, err error) {
-	if err := a.ensureDB(); err != nil {
-		return nil, err
-	}
-	limit := options.Limit
-	if limit <= 0 || limit > 1000 {
-		limit = 300
-	}
-
-	existing, err := a.existingTargets()
-	if err != nil {
-		return nil, err
-	}
-
-	// 加载配置驱动扫描：[Rules] 开关 + 四个列表文件。
-	rules, lists, err := a.loadScanRules()
-	if err != nil {
-		// 配置缺失不致命，降级到默认规则。
-		rules = defaultScanRules()
-		lists = defaultScanLists()
-	}
-
-	// 预处理列表为 map/set，便于快速查找。黑名单与忽略目录受 [Rules] 开关控制。
-	blocklist, ignoredDirs := effectiveScanSets(rules, lists)
-	progRuntimes := toLowerSet(lists["prog_runtimes"])
-	badPathKws := lists["bad_path_keywords"]
-	dedupe := stringsEqualFold(rules["enable_deduplication"], "true")
-
-	results = []ScanResult{}
-	// 扫描期去重：同名项按源优先级保留高优先级（custom>uwp>start_menu）。
-	seen := map[string]int{}
-
-	a.scanCancelled.Store(false)
-	lastEmit := time.Time{}
-	emit := func(phase, current string, done bool) {
-		if a.ctx == nil {
-			return
-		}
-		wailsruntime.EventsEmit(a.ctx, scanEventName, ScanProgress{
-			Phase:     phase,
-			Found:     len(results),
-			Current:   current,
-			Done:      done,
-			Cancelled: a.scanCancelled.Load(),
-		})
-	}
-	// report 节流上报：目录遍历可能每秒触发上千次，限制到 ~8 次/秒。
-	report := func(phase, current string) {
-		if time.Since(lastEmit) < 120*time.Millisecond {
-			return
-		}
-		lastEmit = time.Now()
-		emit(phase, current, false)
-	}
-
-	// 结果流式推送：攒一小批再发，避免每个文件一次事件把 WebView 压垮。
-	pending := []ScanResult{}
-	lastBatch := time.Time{}
-	flush := func(force bool) {
-		if len(pending) == 0 || a.ctx == nil {
-			return
-		}
-		if !force && time.Since(lastBatch) < 220*time.Millisecond {
-			return
-		}
-		batch := pending
-		pending = []ScanResult{}
-		lastBatch = time.Now()
-		wailsruntime.EventsEmit(a.ctx, scanResultEventName, batch)
-	}
-	// 无论正常结束、达到上限还是被取消，都要发一次终态，否则前端会一直转圈。
-	defer func() { emit("done", "", true) }()
-	// defer 是后进先出：这条最后注册，因此会先于终态执行，保证结果先到、进度条后收。
-	defer flush(true)
-
-	add := func(result ScanResult) bool {
-		if a.scanCancelled.Load() {
-			return false
-		}
-		if len(results) >= limit {
-			return false
-		}
-		key := strings.ToLower(result.Name)
-		if dedupe {
-			if prio, found := seen[key]; found {
-				if sourcePriority(result.SourceType) <= prio {
-					return true // 优先级不高于已存在项，丢弃。
-				}
-				// 优先级更高，移除旧的同类项。
-				for i, r := range results {
-					if strings.ToLower(r.Name) == key {
-						results = append(results[:i], results[i+1:]...)
-						break
-					}
-				}
-			}
-			seen[key] = sourcePriority(result.SourceType)
-		}
-
-		// 计算状态：是否已入库。
-		exeKey := normalizeTarget(result.ExePath)
-		lnkKey := normalizeTarget(result.LnkPath)
-		if (exeKey != "" && existing[exeKey]) || (lnkKey != "" && existing[lnkKey]) {
-			result.Status = "已存在"
-			result.Selected = stringsEqualFold(rules["default_check_existing"], "true")
-		} else {
-			result.Status = "新增"
-			result.Selected = stringsEqualFold(rules["default_check_new"], "true")
-		}
-		result.Category = SuggestCategory(result.Name, result.ExePath, result.SourceType)
-		// UWP 的 args 由 AppID 推导。
-		result.Args = uwpArgs(result)
-		results = append(results, result)
-		pending = append(pending, result)
-		flush(false)
-		return true
-	}
-
-	// --- 开始菜单源：解析 .lnk 真实目标 ---
-	if options.IncludeStartMenu {
-		emit("start_menu", "", false)
-		if stopped := a.scanStartMenu(blocklist, rules, add, report); stopped {
-			sortAndFinalize(results)
-			return results, nil
-		}
-	}
-
-	// --- UWP 源：枚举 shell:AppsFolder ---
-	if options.IncludeUWP {
-		emit("uwp", "", false)
-		if stopped := a.scanUWP(blocklist, add, report); stopped {
-			sortAndFinalize(results)
-			return results, nil
-		}
-	}
-
-	// --- 自定义目录源：smart_root 评分 / 平铺 ---
-	custom := strings.TrimSpace(options.CustomPath)
-	if custom != "" {
-		emit("custom", custom, false)
-		a.scanCustom(custom, blocklist, ignoredDirs, progRuntimes, badPathKws, rules, add, report)
-	}
-
-	sortAndFinalize(results)
-	return results, nil
-}
-
-// CancelScan 请求中止正在进行的扫描。扫描循环会在下一个目录或文件处退出，
-// 已发现的结果仍会返回给前端。
-func (a *App) CancelScan() {
-	a.scanCancelled.Store(true)
-}
-
-func sortAndFinalize(results []ScanResult) {
-	sort.SliceStable(results, func(i, j int) bool {
-		if results[i].Status != results[j].Status {
-			return results[i].Status == "新增"
-		}
-		return strings.ToLower(results[i].Name) < strings.ToLower(results[j].Name)
-	})
-}
-
-// scanStartMenu 枚举开始菜单的 .lnk 并解析真实目标。
-// 返回 true 表示因达到 limit 提前终止。
-func (a *App) scanStartMenu(blocklist map[string]bool, rules map[string]string, add func(ScanResult) bool, report func(phase, current string)) bool {
-	var lnkFiles []string
-	for _, root := range expandStartMenuRoots() {
-		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if a.scanCancelled.Load() {
-				return filepath.SkipAll
-			}
-			if d.IsDir() {
-				report("start_menu", path)
-				return nil
-			}
-			if strings.EqualFold(filepath.Ext(path), ".lnk") {
-				lnkFiles = append(lnkFiles, path)
-			}
-			return nil
-		})
-	}
-	// 批量解析提升性能（单次 COM 初始化）。
-	targets := resolveShortcutsBatch(lnkFiles)
-	for i, lnk := range lnkFiles {
-		if a.scanCancelled.Load() {
-			return true
-		}
-		report("start_menu", lnk)
-		target := targets[i]
-		if target == "" {
-			continue
-		}
-		name := strings.TrimSuffix(filepath.Base(lnk), filepath.Ext(lnk))
-		// 网页快捷方式（.lnk 指向 http/https）：按 url 类型收进结果，
-		// 复用同一套去重与黑名单形态（URL 无文件名可查，跳过黑名单）。
-		if looksLikeURL(target) {
-			if !add(ScanResult{
-				Name:       name,
-				ExePath:    target,
-				LnkPath:    lnk,
-				SourceType: "url",
-				RootPath:   filepath.Dir(lnk),
-			}) {
-				return true
-			}
-			continue
-		}
-		if !strings.EqualFold(filepath.Ext(target), ".exe") {
-			continue
-		}
-		base := strings.ToLower(filepath.Base(target))
-		if blocklist[base] {
-			continue
-		}
-		if !add(ScanResult{
-			Name:       name,
-			ExePath:    target,
-			LnkPath:    lnk,
-			SourceType: "start_menu",
-			RootPath:   filepath.Dir(lnk),
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
-// scanUWP 枚举 Microsoft Store 应用。
-func (a *App) scanUWP(blocklist map[string]bool, add func(ScanResult) bool, report func(phase, current string)) bool {
-	apps, err := enumerateUWPApps()
-	if err != nil {
-		return false
-	}
-	for _, app := range apps {
-		if a.scanCancelled.Load() {
-			return true
-		}
-		report("uwp", app.Name)
-		// UWP 的 "exe 名" 约定为 AppID+".exe" 以复用黑名单逻辑。
-		if blocklist[strings.ToLower(app.AppID)+".exe"] {
-			continue
-		}
-		if !add(ScanResult{
-			Name:       app.Name,
-			ExePath:    app.AppID,
-			SourceType: "uwp",
-			RootPath:   "Microsoft Store",
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
-// scanCustom 扫描自定义目录。smart_root 开启时每目录评分选最优 exe。
-func (a *App) scanCustom(customPath string, blocklist, ignoredDirs, progRuntimes map[string]bool, badPathKws []string, rules map[string]string, add func(ScanResult) bool, report func(phase, current string)) {
-	exts := parseTargetExtensions(rules["target_extensions"])
-	if len(exts) == 0 {
-		exts = []string{".exe"}
-	}
-	smartRoot := stringsEqualFold(rules["enable_smart_root"], "true")
-	useSize := stringsEqualFold(rules["enable_size_filter"], "true")
-	minBytes := atoiSafe(rules["min_kb"]) * 1024
-	maxBytes := atoiSafe(rules["max_mb"]) * 1024 * 1024
-	filterProg := stringsEqualFold(rules["enable_prog_filter"], "true")
-	filterBadPath := stringsEqualFold(rules["enable_bad_path"], "true")
-
-	// smart_root 模式按目录聚合候选；否则平铺逐个输出。两者共用一次遍历。
-	byDir := map[string][]ScanExeInfo{}
-	dirOrder := []string{}
-
-	_ = filepath.WalkDir(customPath, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if a.scanCancelled.Load() {
-			return filepath.SkipAll
-		}
-		name := d.Name()
-		nameLower := strings.ToLower(name)
-
-		if d.IsDir() {
-			if path == customPath {
-				return nil
-			}
-			report("custom", path)
-			// 黑洞目录精确匹配 + 隐藏目录 + 动态垃圾路径。
-			if ignoredDirs[nameLower] || strings.HasPrefix(name, ".") {
-				return filepath.SkipDir
-			}
-			if filterBadPath && isJunkPath(path, badPathKws) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		// 扩展名 / 黑名单精确文件名 / 编程运行时过滤。
-		ext := strings.ToLower(filepath.Ext(name))
-		if !containsFold(exts, ext) {
-			return nil
-		}
-		if blocklist[nameLower] {
-			return nil
-		}
-		if filterProg && progRuntimes[nameLower] {
-			return nil
-		}
-		info, serr := d.Info()
-		if serr != nil {
-			return nil
-		}
-		size := info.Size()
-		// maxBytes 为 0（规则里 max_mb 留空）时不设上限，避免干掉所有文件。
-		if useSize && (size < int64(minBytes) || (maxBytes > 0 && size > int64(maxBytes))) {
-			return nil
-		}
-
-		full := path
-		if !smartRoot {
-			// 平铺模式：直接列出每个 exe；add 返回 false（达上限/取消）时终止遍历，
-			// 否则 10 万文件的目录树会在已满后仍然空转走完。
-			if !add(ScanResult{
-				Name:         strings.TrimSuffix(name, filepath.Ext(name)),
-				ExePath:      full,
-				SourceType:   "custom",
-				RootPath:     filepath.Dir(full),
-				AllExes:      []ScanExeInfo{{Path: full, Name: name, Size: size, RelPath: relPath(full, customPath)}},
-				SelectedExes: []string{full},
-			}) {
-				return filepath.SkipAll
-			}
-			return nil
-		}
-
-		// smart_root 模式：按目录收集候选。
-		dir := filepath.Dir(path)
-		if _, ok := byDir[dir]; !ok {
-			dirOrder = append(dirOrder, dir)
-		}
-		byDir[dir] = append(byDir[dir], ScanExeInfo{
-			Path:    full,
-			Name:    name,
-			Size:    size,
-			RelPath: relPath(full, customPath),
-		})
-		return nil
-	})
-
-	// smart_root 后处理：每目录评分选最优；达到上限或取消时停止产出。
-	for _, dir := range dirOrder {
-		if a.scanCancelled.Load() {
-			break
-		}
-		candidates := byDir[dir]
-		if len(candidates) == 0 {
-			continue
-		}
-		folderName := filepath.Base(dir)
-		programName := folderName
-		if strings.ToLower(folderName) == "bin" {
-			programName = filepath.Base(filepath.Dir(dir))
-		}
-		ranked := smartRankExecutables(programName, candidates, dir)
-		selected := ""
-		if len(ranked) > 0 {
-			selected = ranked[0].Path
-		}
-		selectedList := []string{}
-		if selected != "" {
-			selectedList = append(selectedList, selected)
-		}
-		if !add(ScanResult{
-			Name:         programName,
-			ExePath:      selected,
-			SourceType:   "custom",
-			RootPath:     dir,
-			AllExes:      ranked,
-			SelectedExes: selectedList,
-		}) {
-			break
-		}
-	}
-}
+// 扫描任务、来源和进度事件见 scan.go。
 
 func (a *App) loadScanRules() (map[string]string, map[string][]string, error) {
-	bundle, err := a.GetSettingsBundle()
+	bundle, err := a.currentSettings()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1515,20 +1179,8 @@ func effectiveScanSets(rules map[string]string, lists map[string][]string) (map[
 	return blocklist, ignoredDirs
 }
 
-func sourcePriority(t string) int {
-	switch t {
-	case "custom":
-		return 3
-	case "uwp":
-		return 2
-	case "start_menu":
-		return 1
-	}
-	return 0
-}
-
 func parseTargetExtensions(value string) []string {
-	parts := strings.Split(value, ",")
+	parts := strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(",;，； \t", r) })
 	exts := []string{}
 	for _, p := range parts {
 		e := strings.TrimSpace(strings.ToLower(p))
@@ -1539,9 +1191,12 @@ func parseTargetExtensions(value string) []string {
 	return exts
 }
 
-func containsFold(list []string, target string) bool {
+func matchesExtension(list []string, target string) bool {
+	if target == "" {
+		return false
+	}
 	for _, v := range list {
-		if strings.EqualFold(v, target) {
+		if strings.EqualFold(strings.TrimLeft(v, "*."), strings.TrimPrefix(target, ".")) {
 			return true
 		}
 	}
@@ -1591,64 +1246,7 @@ func uwpArgs(r ScanResult) string {
 	return ""
 }
 
-func (a *App) AddScanResults(results []ScanResult) (int, error) {
-	if err := a.ensureDB(); err != nil {
-		return 0, err
-	}
-	tx, err := a.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	count := 0
-	for _, r := range results {
-		if !r.Selected {
-			continue
-		}
-		exePath := strings.TrimSpace(r.ExePath)
-		lnkPath := strings.TrimSpace(r.LnkPath)
-		if exePath == "" && lnkPath == "" {
-			continue
-		}
-		name := strings.TrimSpace(r.Name)
-		if name == "" {
-			base := exePath
-			if base == "" {
-				base = lnkPath
-			}
-			name = strings.TrimSuffix(filepath.Base(base), filepath.Ext(base))
-		}
-		category := cleanCategory(r.Category)
-		if category == "" {
-			category = SuggestCategory(name, exePath, r.SourceType)
-		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))`, category); err != nil {
-			return count, err
-		}
-		var id int64
-		var err error
-		if exePath != "" {
-			err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(exe_path) = LOWER(?) AND deleted_at IS NULL`, exePath).Scan(&id)
-		} else {
-			err = tx.QueryRow(`SELECT id FROM shortcuts WHERE LOWER(lnk_path) = LOWER(?) AND deleted_at IS NULL`, lnkPath).Scan(&id)
-		}
-		if err == sql.ErrNoRows {
-			_, err = tx.Exec(`INSERT INTO shortcuts (name, exe_path, lnk_path, source_type, args, category, added_at, sort_order)
-				VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM shortcuts))`,
-				name, exePath, lnkPath, r.SourceType, r.Args, category, time.Now().Format(time.RFC3339))
-		} else if err == nil {
-			_, err = tx.Exec(`UPDATE shortcuts SET name = ?, lnk_path = ?, source_type = ?, args = ?, category = ? WHERE id = ?`,
-				name, lnkPath, r.SourceType, r.Args, category, id)
-		}
-		if err != nil {
-			return count, err
-		}
-		count++
-	}
-	return count, tx.Commit()
-}
-
+// existingTargets 为手动添加等入口保留按路径查询的语义；程序扫描还需区分启动参数。
 func (a *App) existingTargets() (map[string]bool, error) {
 	rows, err := a.db.Query(`SELECT COALESCE(exe_path, ''), COALESCE(lnk_path, '') FROM shortcuts WHERE deleted_at IS NULL`)
 	if err != nil {

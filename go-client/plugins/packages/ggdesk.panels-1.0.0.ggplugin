@@ -1,0 +1,105 @@
+{
+  "api": 1,
+  "id": "ggdesk.panels",
+  "version": "1.0.0",
+  "name": "桌面格子",
+  "author": "GGDesk",
+  "summary": "将常用快捷方式和不同类型的文件分开摆在桌面。",
+  "tiles": [
+    {
+      "id": "recent",
+      "title": "最近使用",
+      "type": "recent"
+    },
+    {
+      "id": "pinned",
+      "title": "已置顶",
+      "type": "pinned"
+    },
+    {
+      "id": "documents",
+      "title": "文档",
+      "type": "files",
+      "extensions": [
+        "pdf",
+        "txt",
+        "doc",
+        "docx",
+        "xls",
+        "xlsx",
+        "ppt",
+        "pptx",
+        "md",
+        "csv",
+        "rtf",
+        "odt",
+        "ods",
+        "odp",
+        "wps",
+        "et",
+        "dps",
+        "epub"
+      ]
+    },
+    {
+      "id": "images",
+      "title": "图片",
+      "type": "files",
+      "extensions": [
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "heic",
+        "avif",
+        "bmp",
+        "tif",
+        "tiff",
+        "webp",
+        "svg"
+      ]
+    },
+    {
+      "id": "media",
+      "title": "影音",
+      "type": "files",
+      "extensions": [
+        "mp3",
+        "wav",
+        "flac",
+        "aac",
+        "m4a",
+        "ogg",
+        "opus",
+        "wma",
+        "mp4",
+        "mkv",
+        "avi",
+        "mov",
+        "webm",
+        "wmv",
+        "m4v"
+      ]
+    },
+    {
+      "id": "archives",
+      "title": "压缩包",
+      "type": "files",
+      "extensions": [
+        "zip",
+        "7z",
+        "rar",
+        "tar",
+        "gz",
+        "bz2",
+        "xz",
+        "tgz"
+      ]
+    },
+    {
+      "id": "folders",
+      "title": "文件夹",
+      "type": "folders"
+    }
+  ]
+}

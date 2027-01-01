@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.clipboard",
+  "version": "1.0.0",
+  "name": "剪贴板历史",
+  "author": "GGDesk",
+  "summary": "按需查看系统保留的文本，在本机搜索和再次复制。",
+  "tool": "clipboard",
+  "features": [
+    "系统历史",
+    "文本收藏",
+    "复制文本"
+  ]
+}

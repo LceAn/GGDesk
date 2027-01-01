@@ -17,7 +17,44 @@ var geometryPattern = regexp.MustCompile(`^(\d+)x(\d+)([+-]\d+)([+-]\d+)$`)
 const (
 	minWindowWidth  = 760
 	minWindowHeight = 560
+	minPanelWidth   = 360
+	minPanelHeight  = 240
 )
+
+func geometryProfile(compact bool) (key string, minWidth, minHeight int) {
+	if compact {
+		return "minimal_geometry", minPanelWidth, minPanelHeight
+	}
+	return "window_geometry", minWindowWidth, minWindowHeight
+}
+
+// 只在首页进入或离开极简模式时切换尺寸。设置和普通首页共用正常窗口。
+func (a *App) SetCompactPanel(compact bool) {
+	if a.ctx == nil {
+		return
+	}
+	a.windowModeMu.Lock()
+	defer a.windowModeMu.Unlock()
+	if a.compactPanel == compact {
+		return
+	}
+	a.rememberWindowBounds(a.ctx)
+	a.compactPanel = compact
+	bundle, _ := a.currentSettings()
+	a.applyWindowBounds(bundle.Settings, true)
+}
+
+func (a *App) rememberWindowBounds(ctx context.Context) {
+	if wailsruntime.WindowIsMinimised(ctx) || wailsruntime.WindowIsMaximised(ctx) {
+		return
+	}
+	key, minWidth, minHeight := geometryProfile(a.compactPanel)
+	width, height := wailsruntime.WindowGetSize(ctx)
+	if width >= minWidth && height >= minHeight {
+		x, y := wailsruntime.WindowGetPosition(ctx)
+		a.saveSettingValue(key, formatGeometry(width, height, x, y))
+	}
+}
 
 func parseGeometry(value string) (width, height, x, y int, ok bool) {
 	match := geometryPattern.FindStringSubmatch(strings.TrimSpace(value))
@@ -66,9 +103,28 @@ func (a *App) restoreWindowGeometry() {
 	if err != nil {
 		return
 	}
-	width, height, x, y, ok := parseGeometry(bundle.Settings["window_geometry"])
-	if !ok || width < minWindowWidth || height < minWindowHeight || width > 10000 || height > 10000 {
+	a.windowModeMu.Lock()
+	defer a.windowModeMu.Unlock()
+	a.compactPanel = bundle.Settings["launcher_layout"] == "minimal"
+	a.applyWindowBounds(bundle.Settings, false)
+}
+
+func (a *App) applyWindowBounds(settings map[string]string, switching bool) {
+	key, minWidth, minHeight := geometryProfile(a.compactPanel)
+	wailsruntime.WindowSetMinSize(a.ctx, minWidth, minHeight)
+	if wailsruntime.WindowIsMaximised(a.ctx) {
 		return
+	}
+	width, height, x, y, ok := parseGeometry(settings[key])
+	if !ok || width < minWidth || height < minHeight || width > 10000 || height > 10000 {
+		if !switching && !a.compactPanel {
+			return
+		}
+		width, height = 960, 680
+		if a.compactPanel {
+			width, height = 620, 408
+		}
+		x, y = wailsruntime.WindowGetPosition(a.ctx)
 	}
 	hwnd := findGGDeskWindow()
 	// 尺寸按 96 DPI 基准保存，位置是物理像素：夹取前先换算到同一单位。
@@ -148,14 +204,12 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		wailsruntime.WindowHide(ctx)
 		return true
 	}
-	if ctx == nil || wailsruntime.WindowIsMinimised(ctx) {
+	if ctx == nil {
 		return false
 	}
-	width, height := wailsruntime.WindowGetSize(ctx)
-	x, y := wailsruntime.WindowGetPosition(ctx)
-	if width >= minWindowWidth && height >= minWindowHeight {
-		a.saveSettingValue("window_geometry", formatGeometry(width, height, x, y))
-	}
+	a.windowModeMu.Lock()
+	defer a.windowModeMu.Unlock()
+	a.rememberWindowBounds(ctx)
 	return false
 }
 
@@ -246,7 +300,7 @@ func (a *App) focusRunning() bool {
 	return err == nil && bundle.Settings["focus_running"] == "true"
 }
 
-// openViewFromTray 托盘菜单的「设置」「桌面格子」：叫出主窗口并直接进那一页。
+// openViewFromTray 托盘菜单的「设置」「插件」：叫出主窗口并直接进那一页。
 func (a *App) openViewFromTray(view string) {
 	if a.ctx == nil {
 		return
@@ -259,9 +313,9 @@ func (a *App) openSettingsFromTray() {
 	a.openViewFromTray("settings")
 }
 
-// openDesktopFromTray 托盘菜单的「桌面格子」。
+// openDesktopFromTray opens the catalog even when no desktop plugins are installed.
 func (a *App) openDesktopFromTray() {
-	a.openViewFromTray("desktop")
+	a.openViewFromTray("plugins")
 }
 
 // systemCloseHides 报告一次不是明确要求退出的关闭该不该改成收进托盘：只看「关闭按钮行为」这一项设置。
@@ -285,6 +339,8 @@ func (a *App) quitFromTray() {
 // shutdown 在窗口销毁后优雅注销热键并关闭数据库连接。
 // 这里不能再碰窗口相关的 Wails 运行时接口：窗口已经不存在了。
 func (a *App) shutdown(ctx context.Context) {
+	a.syncUpdateChecks(true)
+	a.stopEdgeBar()
 	// 托盘图标要趁进程还在的时候删掉（进程随后就被直接结束，不走窗口销毁）；stop 会等托盘线程做完。
 	if a.tray != nil {
 		a.tray.stop()

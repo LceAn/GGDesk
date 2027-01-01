@@ -254,12 +254,18 @@ func fileExists(path string) bool {
 
 // SystemCommands 把系统命令库交给界面（「添加系统命令」对话框）。Target / Args / Action 不出后端。
 func (a *App) SystemCommands() []SystemCommand {
+	if !a.pluginActive("ggdesk.system") {
+		return nil
+	}
 	return availableSystemCommands()
 }
 
 // AddSystemCommands 把选中的系统命令加进快捷页，返回新加的条数；已经在页里的跳过。
 // 它们落在「系统工具」分类里，别名带上英文叫法，搜索时输 shutdown 也能找到「关机」。
 func (a *App) AddSystemCommands(ids []string) (int, error) {
+	if !a.pluginActive("ggdesk.system") {
+		return 0, errPluginInactive
+	}
 	if err := a.ensureDB(); err != nil {
 		return 0, err
 	}

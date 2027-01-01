@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "id": "ggdesk.system",
+  "version": "1.0.0",
+  "name": "系统命令",
+  "author": "GGDesk",
+  "summary": "把 Windows 设置、系统工具与电源操作加到快捷页。",
+  "tool": "system",
+  "features": [
+    "系统工具",
+    "电源操作",
+    "系统设置"
+  ]
+}

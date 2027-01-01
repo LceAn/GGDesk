@@ -1,0 +1,192 @@
+/* Desktop grids, widgets and plug-in scenes. */
+/* Material, preview and controls use the same semantic colors. */
+#app .settings-content {
+  --scene-text: #222127;
+  --scene-secondary: #44444c;
+  --scene-accent: #0a57c2;
+  --scene-frost: #fff6;
+  --scene-border: #fffa;
+  --scene-shadow: 0 9px 20px -6px #32251f40, 0 2px 5px #30272118, inset 0 1px 1px #fff9, inset 0 -2px 5px #45290710;
+}
+#app[data-ink="light"] .settings-content {
+  --scene-text: #ffffff;
+  --scene-secondary: #dde4ea;
+  --scene-accent: #b3daff;
+  --scene-frost: #0c172958;
+  --scene-border: #fff4;
+  --scene-shadow: 0 9px 20px -6px #04091177, 0 2px 5px #04091136, inset 0 1px 1px #fffa, inset 0 -2px 5px #0a10161a;
+}
+#app .desktop-map::before {
+  background: var(--scene-bg) var(--scene-image) center / cover no-repeat;
+  color: var(--scene-text);
+  filter: none;
+}
+#app .wgt-panel[data-finish="glass"],
+#app .desktop-map .desktop-map-widget[data-finish="glass"] {
+  border: 1px solid var(--scene-border);
+  color: var(--scene-text);
+  background: linear-gradient(148deg,#ffffff26,transparent 54%,#ffffff09) var(--scene-frost);
+  box-shadow: var(--scene-shadow);
+  backdrop-filter: blur(9px) saturate(130%) url(#lens-card);
+}
+#app .desktop-heading { align-items: center; margin-bottom: 21px; min-height: 46px; }
+#app .desktop-heading h1 { font-size: 27px; letter-spacing: 0; line-height: 36px; }
+#app .desktop-heading .plugin-icon { border-radius: 50%; }
+#app .material-bar { gap: 18px; border: 0; padding: 0; margin: 0 0 20px; }
+#app .material-bar h2 { color: var(--text-strong); font-weight: 600; font-size: 14px; }
+#app .material-options { gap: 7px; }
+#app .material-options button {
+  gap: 7px;
+  height: 47px;
+  padding: 6px;
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#app .material-options button:hover { border-color: var(--line-strong); }
+#app .material-options button[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent); }
+#app .material-demo { width: 31px; height: 31px; border-radius: 7px; }
+#app .material-demo[data-finish=glass], #app .material-choice[data-finish=glass] > span {
+  color: var(--scene-text);
+  background: linear-gradient(145deg,#ffffff62,#ffffff26),var(--scene-bg) var(--scene-image) center / cover;
+  box-shadow: inset 0 0 0 1px #fff8, 0 1px 2px #342d2621;
+}
+#app .material-options button :last-child { white-space: nowrap; }
+#app .desktop-workspace { grid-template-columns: minmax(0,1fr) minmax(292px,38%); gap: 24px; }
+#app .desktop-workspace .smart-tile-list { grid-row: 1; grid-column: 2; }
+#app .desktop-workspace .desktop-stage { grid-column: 1; grid-row: 1; }
+#app .desktop-map { border: 0; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+#app .desktop-map .desktop-map-widget[data-finish="glass"] { backdrop-filter: blur(4px) saturate(120%); box-shadow: 0 2px 6px #1625321f,inset 0 1px 1px #ffffff4a; }
+#app .desktop-workspace .smart-tile-row { min-height: 46px; border-color: var(--line); }
+#app .smart-tile-row .rule-toggle { gap: 8px; }
+#app .smart-tile-row .rule-toggle span { color: var(--text); font-size: 14px; }
+#app .smart-tile-row .rule-toggle svg { color: var(--text-muted); }
+#app .smart-tile-row.is-visible .rule-toggle svg { color: var(--accent-strong); }
+#app .desktop-workspace.widget-stage { display: block; width: 100%; margin-top: 26px; }
+#app .desktop-stage-head h2, #app .smart-tile-list h2 { font-size: 16px; font-weight: 600; }
+#app .desktop-stage-head { min-height: 26px; }
+#app .desktop-advanced { border-top-color: var(--line); }
+#app .desktop-advanced summary { font-size: 14px; }
+#app .widgets-panel { margin: 0; padding: 0; border: 0; }
+#app .wgt-previews {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1fr) clamp(214px,27%,290px);
+  grid-template-rows: repeat(4,108px);
+  gap: 0;
+  isolation: isolate;
+  align-items: stretch;
+}
+#app .wgt-previews::before {
+  grid-area: 1 / 1 / 5 / 3;
+  content: "";
+  pointer-events: none;
+  z-index: -1;
+  background: var(--scene-bg) var(--scene-image) center/cover;
+  box-shadow: inset 0 0 0 1px #131f2814;
+  border-radius: 8px;
+}
+#app .wgt-cell { display: contents; }
+#app .wgt-caption {
+  grid-column: 3;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  margin: 0 0 0 22px;
+  padding: 12px 0;
+  gap: 8px;
+  min-width: 0;
+}
+#app .wgt-cell:not(:last-child) .wgt-caption { border-bottom: 1px solid var(--line); }
+#app .wgt-caption .rule-toggle { gap: 9px; height: 31px; }
+#app .wgt-caption .rule-toggle input { margin-left: auto; order: 1; }
+#app .wgt-caption .rule-toggle svg { color: var(--text-muted); width: 17px; height: 17px; }
+#app .wgt-caption .rule-toggle:has(:checked) svg { color: var(--accent-strong); }
+#app .wgt-caption .rule-toggle span { font-size: 14px; font-weight: 550; }
+#app .wgt-adjust { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+#app .wgt-adjust .position-actions { flex: 1; min-width: 0; justify-content: flex-end; margin: 0; }
+#app .wgt-adjust .material-choice { margin-right: auto; width: min(110px,100%); min-width: 0; }
+#app .wgt-adjust .material-choice > span { position: absolute; left: 6px; z-index: 1; pointer-events: none; }
+#app .wgt-adjust .material-choice select { opacity: 1; padding: 0 2px 0 28px; font-size: 12px; }
+#app .wgt-adjust .position-actions { container-type:inline-size; }
+@container (max-width:190px) {
+  #app .wgt-adjust .position-actions .material-choice { width:28px; }
+  #app .wgt-adjust .position-actions .material-choice select { opacity:0; padding:0; }
+}
+#app .wgt-adjust:has(.place-tile) .material-choice { width: 28px; }
+#app .wgt-adjust:has(.place-tile) .material-choice select { opacity: 0; }
+#app .is-clock .wgt-caption { grid-row: 1; }
+#app .is-calendar .wgt-caption { grid-row: 2; }
+#app .is-weather .wgt-caption { grid-row: 3; }
+#app .is-bluetooth .wgt-caption { grid-row: 4; }
+#app .wgt-cell .wgt-scene { display: grid; min-width: 0; background: none; padding: 0; container-type: inline-size; }
+#app .is-clock .wgt-scene { grid-area: 1/1/3/2; margin: 18px 7px 7px 18px; }
+#app .is-calendar .wgt-scene { grid-area: 1/2/3/3; margin: 18px 18px 7px 7px; }
+#app .is-weather .wgt-scene { grid-area: 3/1/5/2; margin: 7px 7px 18px 18px; }
+#app .is-bluetooth .wgt-scene { grid-area: 3/2/5/3; margin: 7px 18px 18px 7px; }
+#app .wgt-panel[data-finish] { height: 100%; min-width: 0; border-radius: 20px; filter: none; }
+#app .wgt-panel[data-finish=glass] {
+  --ink: var(--scene-text);
+  --blue: var(--scene-accent);
+  --muted: var(--scene-secondary);
+  --face: #ffffff52;
+  --today: #fff;
+}
+#app[data-ink=light] .wgt-panel[data-finish=glass] { --face: #10162350; --today: #13253c; }
+#app .wgt-panel[data-finish=clear] {
+  --ink: var(--scene-text);
+  --blue: var(--scene-accent);
+  --muted: var(--scene-text);
+  --face: #ffffff39;
+  --today: white;
+  text-shadow: 0 1px 3px #ffffff68;
+}
+#app[data-ink=light] .wgt-panel[data-finish=clear] { --today: #13253c; text-shadow: 0 1px 3px #0b1323; }
+#app .wgt-cell:focus-within .wgt-panel { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app .wgt-panel .wgt-dial { box-shadow: 0 1px 6px #23283910, inset 0 1px 2px #fffd, inset 0 -1px 2px #19283b13; }
+#app .wgt-clock-time { font-weight: 500; line-height: 1.1; }
+#app .wgt-clock-date { font-weight: 500; }
+#app .wgt-cal-title { font-size: 14px; }
+#app .wgt-cal-grid span.is-today { background: var(--blue); color: var(--today); }
+#app .wgt-bt-empty, #app .wgt-wx-empty { font-size: 13px; }
+#app .widgets-weather-row { gap: 8px; }
+#app .widgets-weather-row input { height: 34px; padding: 0 12px; }
+
+@container work (min-width: 746px) and (max-width: 865px) {
+  #app .material-options button { font-size:12px; gap:5px; }
+  #app .material-demo { width:24px; height:24px; }
+}
+@container work (max-width: 745px) {
+  #app .material-bar { display: block; margin: 0 0 17px; }
+  #app .material-bar h2 { margin: 0 0 7px; }
+  #app .material-options { gap: 6px; }
+  #app .material-options button { padding: 4px; gap: 5px; font-size: 12px; height: 42px; flex-direction: row; }
+  #app .material-demo { height: 24px; width: 24px; }
+  #app .desktop-workspace { grid-template-columns: minmax(0,1fr); }
+  #app .desktop-workspace .smart-tile-list { grid-column: 1; grid-row: 2; }
+  #app .desktop-workspace .desktop-stage { grid-column: 1; grid-row: 1; }
+  #app .wgt-previews { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: repeat(4,106px) auto auto; }
+  #app .wgt-cell .wgt-caption { margin: 0; padding: 12px; gap: 5px; border-bottom: 1px solid var(--line); }
+  #app .is-clock .wgt-caption { grid-area: 5/1; }
+  #app .is-calendar .wgt-caption { grid-area: 5/2; }
+  #app .is-weather .wgt-caption { grid-area: 6/1; }
+  #app .is-bluetooth .wgt-caption { grid-area: 6/2; }
+}
+@container work (max-width: 600px) {
+  #app .material-options { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container work (max-width: 510px) {
+  #app .material-options button { padding: 4px; height: 42px; }
+  #app .wgt-previews { grid-template-columns: minmax(0,1fr); grid-template-rows: none; gap: 0; }
+  #app .wgt-previews::before { display: none; }
+  #app .wgt-cell .wgt-caption { grid-area: auto; margin: 0; padding: 16px 0 9px; border: 0; }
+  #app .wgt-cell .wgt-scene { grid-area: auto; margin: 0; padding: 12px; height: 214px; background: var(--scene-bg) var(--scene-image) center / cover; }
+}
+@container (max-width: 225px) {
+  #app .wgt-wx-foot { font-size: 10px; }
+  #app .wgt-wx-mid span { font-size: 29px; }
+  #app .wgt-wx-head small { font-size: 10px; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #app .wgt-panel[data-finish=glass] { background: var(--surface-strong); color: var(--text); backdrop-filter: none; }
+}

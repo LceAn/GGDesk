@@ -32,6 +32,7 @@ type FenceBox struct {
 	W     int    `json:"w"`
 	H     int    `json:"h"`
 	Count int    `json:"count"`
+	Cols  int    `json:"cols"`
 }
 
 // FenceMove 是一次挪动：把序号 Index 的图标挪到 (X, Y)。
@@ -324,6 +325,7 @@ func (s FenceBoxSpec) Box(grid FenceGrid, count int) FenceBox {
 		W:     s.Cols*grid.SpacingX + 2*padX,
 		H:     s.Rows*grid.SpacingY + header + padTop + padBottom,
 		Count: count,
+		Cols:  s.Cols,
 	}
 }
 
@@ -405,12 +407,18 @@ type DesktopFenceState struct {
 	Grid        FenceGrid      `json:"grid"`
 	Icons       []DesktopIcon  `json:"icons"`
 	// Plan 是还没整理过时「整理之后会是什么样」：按现在的列数排出来的格子（只是算出来给界面画预览，没挪任何图标）。
-	Plan []FenceBox `json:"plan"`
-	// Widgets / WidgetSettings / WidgetWeather 是桌面小组件：现在各摆在哪几格、设置、天气数据。
-	Widgets        []FenceWidget         `json:"widgets"`
-	WidgetSettings DesktopWidgetSettings `json:"widgetSettings"`
-	WidgetWeather  *WeatherSnapshot      `json:"widgetWeather"`
-	Error          string                `json:"error"`
+	Plan        []FenceBox    `json:"plan"`
+	PlanIcons   []DesktopIcon `json:"planIcons"`
+	PlanWidgets []FenceWidget `json:"planWidgets"`
+	// 小组件的位置、设置和当前数据。
+	Widgets         []FenceWidget         `json:"widgets"`
+	WidgetSettings  DesktopWidgetSettings `json:"widgetSettings"`
+	WidgetWeather   *WeatherSnapshot      `json:"widgetWeather"`
+	WidgetBluetooth *BluetoothSnapshot    `json:"widgetBluetooth,omitempty"`
+	Panels          DesktopPanelSettings  `json:"panels"`
+	PanelCounts     map[string]int        `json:"panelCounts"`
+	PanelErrors     map[string]string     `json:"panelErrors"`
+	Error           string                `json:"error"`
 }
 
 // countFenceStrays 数出有几个图标不在自己那个格子里：不在任何格子里，或者待在别的种类的格子里。

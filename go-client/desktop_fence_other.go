@@ -27,8 +27,21 @@ func newDesktopFenceService() *desktopFenceService {
 	return &desktopFenceService{widgets: defaultDesktopWidgetSettings(), now: time.Now}
 }
 
-func (s *desktopFenceService) start()    {}
-func (s *desktopFenceService) shutdown() {}
+func (s *desktopFenceService) start()                         {}
+func (s *desktopFenceService) shutdown()                      {}
+func (a *App) connectDesktopPanels()                          {}
+func (a *App) notesChanged()                                  {}
+func (s *desktopFenceService) setRegistry(r *desktopRegistry) {}
+func (s *desktopFenceService) setTileScale(kind string, percent int) error {
+	return errFenceUnsupported
+}
+func (s *desktopFenceService) setTileStyle(kind, style string) error { return errFenceUnsupported }
+func (s *desktopFenceService) updatePanel(kind, action string, value bool) error {
+	return errFenceUnsupported
+}
+func (s *desktopFenceService) changePanelSource(path string) error      { return errFenceUnsupported }
+func (s *desktopFenceService) placeTile(kind string, x, y int) error    { return errFenceUnsupported }
+func (s *desktopFenceService) changePluginSource(id, path string) error { return errFenceUnsupported }
 
 func (s *desktopFenceService) state() DesktopFenceState {
 	return DesktopFenceState{Kinds: map[string]int{}, Boxes: []FenceBox{}, Icons: []DesktopIcon{}, Plan: []FenceBox{}}

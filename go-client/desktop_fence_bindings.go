@@ -1,13 +1,88 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
+	"GGDeskGo/internal/plugin"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+var errPluginInactive = errors.New("请先在「插件」中安装并启用该功能")
+
+func (a *App) pluginActive(id string) bool {
+	if a.plugins == nil {
+		return true
+	}
+	if snapshot := a.plugins.active.Load(); snapshot != nil {
+		return (*snapshot)[id]
+	}
+	a.plugins.mu.Lock()
+	defer a.plugins.mu.Unlock()
+	p, ok := a.plugins.installed[id]
+	return ok && p.enabled && p.issue == ""
+}
+
+func (a *App) SetDesktopTileScale(kind string, percent int) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	if percent != 75 && percent != 100 && percent != 125 {
+		return errors.New("请选择 75%、100% 或 125%")
+	}
+	return a.fence.setTileScale(kind, percent)
+}
+
+func (a *App) SetDesktopTileStyle(kind, style string) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	return a.fence.setTileStyle(kind, style)
+}
+
+func (a *App) PlaceDesktopTile(kind string, x, y int) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	if x < 0 || y < 0 || x > 131072 || y > 131072 {
+		return errors.New("桌面坐标超出范围")
+	}
+	return a.fence.placeTile(kind, x, y)
+}
+
 // revealDesktop 在测试里换成记录器：测试里不能真的去显示桌面（列窗口的 listOpenWindows 本来就是可以替换的）。
 var revealDesktop = toggleDesktop
+
+func (a *App) confirmPanelCommand(item Shortcut) error {
+	if a.ctx == nil {
+		return errFenceUnsupported
+	}
+	showMainWindow(a.ctx, a.popupPositionSetting())
+	wailsruntime.EventsEmit(a.ctx, "desktop:confirm", item)
+	return nil
+}
+
+// 每次只改一个属性，避免设置页的旧坐标覆盖刚在桌面拖过的位置。
+func (a *App) SetDesktopTile(kind, action string, value bool) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	return a.fence.updatePanel(kind, action, value)
+}
+
+func (a *App) SetDesktopPanelSource(path string) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	return a.fence.changePanelSource(path)
+}
+
+func (a *App) SetPluginSource(id, path string) error {
+	if a.fence == nil {
+		return errFenceUnsupported
+	}
+	return a.fence.changePluginSource(id, path)
+}
 
 // GetDesktopFenceState 报告桌面格子的现状：开没开、桌面上有多少图标、各类几个、格子在哪儿。
 func (a *App) GetDesktopFenceState() DesktopFenceState {
@@ -19,6 +94,9 @@ func (a *App) GetDesktopFenceState() DesktopFenceState {
 
 // SetDesktopFenceEnabled 开关桌面格子。开着「自动排列图标」时系统管着图标的位置，格子照画，但整理不了。
 func (a *App) SetDesktopFenceEnabled(enabled bool) error {
+	if !a.pluginActive(plugin.Panels) {
+		return errPluginInactive
+	}
 	if a.fence == nil {
 		return errFenceUnsupported
 	}
@@ -27,6 +105,9 @@ func (a *App) SetDesktopFenceEnabled(enabled bool) error {
 
 // SetDesktopFenceColumns 设每个格子最多排几列图标，下次整理时生效。
 func (a *App) SetDesktopFenceColumns(columns int) error {
+	if !a.pluginActive(plugin.Panels) {
+		return errPluginInactive
+	}
 	if a.fence == nil {
 		return errFenceUnsupported
 	}
@@ -36,6 +117,9 @@ func (a *App) SetDesktopFenceColumns(columns int) error {
 // OrganizeDesktopIcons 整理桌面图标：把每个图标现在的位置记下来（可以撤销），再按类型归进格子。
 // 真的会挪动桌面上的图标，界面上要先让用户确认。
 func (a *App) OrganizeDesktopIcons() (DesktopFenceReport, error) {
+	if !a.pluginActive(plugin.Panels) {
+		return DesktopFenceReport{}, errPluginInactive
+	}
 	if a.fence == nil {
 		return DesktopFenceReport{}, errFenceUnsupported
 	}
@@ -44,6 +128,9 @@ func (a *App) OrganizeDesktopIcons() (DesktopFenceReport, error) {
 
 // RestoreDesktopIconLayout 把桌面图标放回上一次整理之前的位置，格子随之撤掉。返回放回去的个数。
 func (a *App) RestoreDesktopIconLayout() (int, error) {
+	if !a.pluginActive(plugin.Panels) {
+		return 0, errPluginInactive
+	}
 	if a.fence == nil {
 		return 0, errFenceUnsupported
 	}
@@ -73,7 +160,7 @@ func (a *App) emitFenceProgress(stage string, done, total int) {
 	}
 }
 
-// GetDesktopWidgetSettings 读回桌面小组件的设置（时钟 / 万年历 / 天气、位置、城市）。
+// GetDesktopWidgetSettings 读回桌面小组件的设置（显示开关、位置、城市）。
 func (a *App) GetDesktopWidgetSettings() DesktopWidgetSettings {
 	if a.fence == nil {
 		return defaultDesktopWidgetSettings()
@@ -116,11 +203,17 @@ func (a *App) emitWeather(snapshot WeatherSnapshot) {
 
 // SearchWeatherCity 按名字查城市（天气小组件的城市选择）：返回前几个候选。
 func (a *App) SearchWeatherCity(name string) ([]weatherCity, error) {
+	if !a.pluginActive(plugin.Widgets) {
+		return nil, errPluginInactive
+	}
 	return searchWeatherCities(name, 6)
 }
 
 // RefreshWidgetWeather 立刻联网重取一次天气，返回到手的天气数据（失败时给出原因）。
 func (a *App) RefreshWidgetWeather() (*WeatherSnapshot, error) {
+	if !a.pluginActive(plugin.Widgets) {
+		return nil, errPluginInactive
+	}
 	if a.fence == nil {
 		return nil, errFenceUnsupported
 	}
